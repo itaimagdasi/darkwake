@@ -1,0 +1,85 @@
+{
+  "benchmark": "B1",
+  "shards": 8,
+  "replay": "kattegat-2026-12-10T06-12.csv",
+  "rows": 600000,
+  "machine": "Windows AMD64 Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+  "cpus": 16,
+  "runs": [
+    {
+      "workers": 1,
+      "ingest_rows": 544385,
+      "ingest_rows_per_s": 17494,
+      "stream_entries": 555185,
+      "processed": 547185,
+      "wall_s": 93.27,
+      "msgs_per_s": 5867,
+      "per_worker_entries": [
+        547185
+      ],
+      "cpu_s_per_worker": [
+        72.4
+      ],
+      "cpu_s_per_1k_entries": 0.132,
+      "rows_sent": 284183,
+      "checkpoint_mb": 336.2
+    },
+    {
+      "workers": 2,
+      "ingest_rows": 544385,
+      "ingest_rows_per_s": 19502,
+      "stream_entries": 555185,
+      "processed": 547185,
+      "wall_s": 50.36,
+      "msgs_per_s": 10866,
+      "per_worker_entries": [
+        277312,
+        269873
+      ],
+      "cpu_s_per_worker": [
+        36.8,
+        35.4
+      ],
+      "cpu_s_per_1k_entries": 0.132,
+      "rows_sent": 284183,
+      "checkpoint_mb": 336.2
+    },
+    {
+      "workers": 4,
+      "ingest_rows": 544385,
+      "ingest_rows_per_s": 18680,
+      "stream_entries": 555185,
+      "processed": 541185,
+      "wall_s": 29.48,
+      "msgs_per_s": 18355,
+      "per_worker_entries": [
+        147797,
+        145482,
+        110151,
+        137755
+      ],
+      "cpu_s_per_worker": [
+        17.5,
+        17.4,
+        14.4,
+        17.6
+      ],
+      "cpu_s_per_1k_entries": 0.124,
+      "rows_sent": 284183,
+      "checkpoint_mb": 336.2
+    }
+  ],
+  "insert_paths": {
+    "core_text_executemany": {
+      "rows_per_s": 26676,
+      "seconds": 0.75
+    },
+    "orm_add_all": {
+      "rows_per_s": 906,
+      "seconds": 22.07
+    },
+    "rows": 20000,
+    "batch": 500
+  },
+  "note": "Workers are processes on one laptop that also runs Postgres and Redis, so N > cores/2 competes with them for CPU. The clock starts when every worker's metrics endpoint answers; the lease rebalance is inside the measured time."
+}

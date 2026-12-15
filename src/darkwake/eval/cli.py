@@ -7,6 +7,7 @@ from typing import Any
 
 from darkwake.config import get_settings
 from darkwake.detectors.gap import BBox
+from darkwake.eval.bench_tables import render_all, splice
 from darkwake.eval.inject import Disorder
 from darkwake.eval.plan import InjectConfig
 from darkwake.eval.report import (
@@ -57,6 +58,11 @@ def add_parser(sub: Any) -> None:
     tab = cmds.add_parser("table", help="render the B5 table from its JSON")
     tab.add_argument("path", type=Path, nargs="?", default=Path("bench/results/b5.json"))
 
+    rd = cmds.add_parser("readme", help="render B1-B5 into the README from bench/results")
+    rd.add_argument("--readme", type=Path, default=Path("README.md"))
+    rd.add_argument("--results", type=Path, default=Path("bench/results"))
+    rd.add_argument("--check", action="store_true", help="exit 1 if the README is out of date")
+
 
 def _inject_config() -> InjectConfig:
     return InjectConfig(bbox=BBox(*DEFAULT_BBOX))
@@ -98,4 +104,15 @@ def main(args: argparse.Namespace) -> int:
             print(render_table(doc))
         case "table":
             print(render_table(json.loads(args.path.read_text("utf-8"))))
+        case "readme":
+            current = args.readme.read_text("utf-8")
+            updated = splice(current, render_all(args.results))
+            if args.check:
+                if updated != current:
+                    print(f"{args.readme} is out of date: run `darkwake eval readme`")
+                    return 1
+                print(f"{args.readme} is up to date")
+            else:
+                args.readme.write_text(updated, "utf-8", newline="\n")
+                print(f"updated {args.readme}")
     return 0

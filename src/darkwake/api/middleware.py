@@ -13,6 +13,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from structlog.contextvars import bind_contextvars, clear_contextvars
 
 from darkwake.observability.logging import get_logger
+from darkwake.observability.metrics import API_REQUESTS, API_SECONDS
 
 log = get_logger(__name__)
 REQUEST_ID_HEADER = "x-request-id"
@@ -44,7 +45,15 @@ class AccessLogMiddleware:
         except Exception:
             log.exception("request_failed", **_fields(scope, status, started))
             raise
+        _observe(scope, status, started)
         log.info("request", **_fields(scope, status, started))
+
+
+def _observe(scope: Scope, status: int, started: float) -> None:
+    """Count by route *template* (``/events/{event_id}``), never by raw path: bounded labels."""
+    route = getattr(scope.get("route"), "path", None) or "unmatched"
+    API_REQUESTS.labels(route, str(status)).inc()
+    API_SECONDS.labels(route).observe(time.perf_counter() - started)
 
 
 def _fields(scope: Scope, status: int, started: float) -> dict[str, object]:

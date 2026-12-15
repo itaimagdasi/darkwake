@@ -1,0 +1,24 @@
+# Scrape config for the `observability` compose profile (DESIGN §1).
+# Workers are replicated (`--scale tracker=N`): `dns_sd_configs` resolves the service name to
+# every replica's address, so each one is its own target and `instance` tells them apart.
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: tracker
+    dns_sd_configs:
+      - names: [tracker]
+        type: A
+        port: 9100
+        refresh_interval: 10s
+  - job_name: rendezvous
+    dns_sd_configs:
+      - names: [rendezvous]
+        type: A
+        port: 9100
+        refresh_interval: 10s
+  - job_name: api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]

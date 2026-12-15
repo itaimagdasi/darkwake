@@ -1,0 +1,145 @@
+{
+  "benchmark": "B4",
+  "shards": 8,
+  "input": "injected.csv",
+  "rows": 400000,
+  "machine": "Windows AMD64 Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+  "lease_ttl_s": 15,
+  "clean": {
+    "events_by_type": {
+      "DARK_GAP/OPEN": 12,
+      "RENDEZVOUS/CLOSED": 4,
+      "RENDEZVOUS/OPEN": 3013,
+      "TELEPORT/CLOSED": 4
+    },
+    "events": 3033,
+    "fingerprint": "b10728b891935f1f",
+    "drain_s": 35.6,
+    "checkpoints": 746,
+    "checkpoint_bytes_avg": 279356,
+    "checkpoint_ms": {
+      "p50": 10.6,
+      "p95": 27.4,
+      "p99": 46.5
+    }
+  },
+  "trials": [
+    {
+      "trial": 0,
+      "killed": "b4-t0-b",
+      "kill_fraction": 0.469,
+      "shards_held_by_victim": [
+        0,
+        3,
+        4,
+        7
+      ],
+      "pending_at_kill": 3500,
+      "stream_entries": 371132,
+      "ingest_rows": 363860,
+      "takeover_s": 12.67,
+      "drained_after_kill_s": 28.4,
+      "fingerprint": "b10728b891935f1f",
+      "diff_vs_clean": {
+        "events_missing": 0,
+        "events_extra": 0,
+        "position_groups_different": 0
+      },
+      "identical": true
+    },
+    {
+      "trial": 1,
+      "killed": "b4-t1-a",
+      "kill_fraction": 0.595,
+      "shards_held_by_victim": [
+        2,
+        4,
+        6,
+        7
+      ],
+      "pending_at_kill": 4000,
+      "stream_entries": 371132,
+      "ingest_rows": 363860,
+      "takeover_s": 17.77,
+      "drained_after_kill_s": 29.1,
+      "fingerprint": "b10728b891935f1f",
+      "diff_vs_clean": {
+        "events_missing": 0,
+        "events_extra": 0,
+        "position_groups_different": 0
+      },
+      "identical": true
+    },
+    {
+      "trial": 2,
+      "killed": "b4-t2-a",
+      "kill_fraction": 0.684,
+      "shards_held_by_victim": [
+        1,
+        2,
+        5,
+        6
+      ],
+      "pending_at_kill": 2000,
+      "stream_entries": 371132,
+      "ingest_rows": 363860,
+      "takeover_s": 12.41,
+      "drained_after_kill_s": 24.6,
+      "fingerprint": "b10728b891935f1f",
+      "diff_vs_clean": {
+        "events_missing": 0,
+        "events_extra": 0,
+        "position_groups_different": 0
+      },
+      "identical": true
+    },
+    {
+      "trial": 3,
+      "killed": "b4-t3-a",
+      "kill_fraction": 0.62,
+      "shards_held_by_victim": [
+        0,
+        2,
+        5,
+        6
+      ],
+      "pending_at_kill": 4000,
+      "stream_entries": 371132,
+      "ingest_rows": 363860,
+      "takeover_s": 17.89,
+      "drained_after_kill_s": 30.9,
+      "fingerprint": "b10728b891935f1f",
+      "diff_vs_clean": {
+        "events_missing": 0,
+        "events_extra": 0,
+        "position_groups_different": 0
+      },
+      "identical": true
+    },
+    {
+      "trial": 4,
+      "killed": "b4-t4-b",
+      "kill_fraction": 0.216,
+      "shards_held_by_victim": [
+        0,
+        2,
+        4,
+        7
+      ],
+      "pending_at_kill": 3000,
+      "stream_entries": 371132,
+      "ingest_rows": 363860,
+      "takeover_s": 17.67,
+      "drained_after_kill_s": 40.0,
+      "fingerprint": "b10728b891935f1f",
+      "diff_vs_clean": {
+        "events_missing": 0,
+        "events_extra": 0,
+        "position_groups_different": 0
+      },
+      "identical": true
+    }
+  ],
+  "all_identical": true,
+  "note": "Kill = process kill (SIGKILL on Linux, TerminateProcess on Windows) of one of two tracker processes, restarted under a new id; not `docker kill`. takeover_s is kill -> every shard the victim held has a newer epoch; the 15 s lease TTL is its floor. The diff compares the anomaly_events rows and a per-kind fingerprint of positions with the clean run."
+}

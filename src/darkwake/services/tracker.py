@@ -43,6 +43,7 @@ their effects are already in the restored state (e.g. the group was rewound).
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from itertools import islice
 
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -52,6 +53,7 @@ from darkwake.db.positions import insert_positions
 from darkwake.detectors.gap import BBox, GapConfig
 from darkwake.detectors.spoof import SpoofConfig
 from darkwake.domain.models import StoredFix
+from darkwake.observability import metrics
 from darkwake.observability.logging import get_logger
 from darkwake.stream.checkpoint import (
     Checkpoint,
@@ -63,6 +65,7 @@ from darkwake.stream.codec import PAYLOAD_FIELD, Watermark, decode_message
 from darkwake.stream.consumer import Entry, ShardConsumer
 from darkwake.stream.events import EventPublisher
 from darkwake.stream.lease import LeaseStore, fair_share
+from darkwake.stream.producer import wall_clock_ms
 from darkwake.stream.sharding import stream_shard
 from darkwake.stream.slow import SlowPublisher
 from darkwake.tracking.processor import Effects, ProcessorConfig, ShardProcessor
@@ -71,6 +74,10 @@ type PositionSink = Callable[[AsyncConnection, Sequence[StoredFix]], Awaitable[i
 type ProcessorFactory = Callable[[], ShardProcessor]
 
 PAYLOAD_KEY = PAYLOAD_FIELD.encode()
+
+# Wall-clock stamps of fixes still in flight, for the ingest->commit latency metric. Fixes the
+# detectors drop or the sampler skips never come out, so the map is capped, oldest first.
+INFLIGHT_MAX = 400_000
 
 log = get_logger(__name__)
 
@@ -171,6 +178,7 @@ class Tracker:
         self._renew_s = renew_ms / 1000
         self._next_maintenance = 0.0
         self._shards: dict[str, _Shard] = {}
+        self._ingested_ms: dict[tuple[int, int], int] = {}  # (mmsi, event ts) -> ingest_ms
         self.stats = TrackerStats()
 
     @property
@@ -201,6 +209,7 @@ class Tracker:
                 state.advance(checkpoint.last_id)
             self.stats.restored += 1
         self._shards[stream] = state
+        metrics.SHARDS_OWNED.set(len(self._shards))
         pending = await self._consumer.assign(stream)
         self.stats.claimed += len(pending)
         log.info(
@@ -218,6 +227,7 @@ class Tracker:
         """Forget a shard: stop reading it and discard its state (the checkpoint is the truth)."""
         self._shards.pop(stream)
         self._consumer.unassign(stream)
+        metrics.SHARDS_OWNED.set(len(self._shards))
         log.warning("shard_dropped", shard=stream_shard(stream), reason=reason)
 
     async def _maintain(self) -> None:
@@ -230,6 +240,7 @@ class Tracker:
         for stream in list(self._shards):
             if not await leases.renew(stream_shard(stream)):
                 self.stats.lost += 1
+                metrics.LEASE_EVENTS.labels("lost").inc()
                 self._drop(stream, "lease_lost")
         share = fair_share(len(self._consumer.streams), await leases.live_workers())
         # Over the share (a worker joined): give back the highest shards. Between batches
@@ -239,6 +250,7 @@ class Tracker:
         ]:
             await leases.release(stream_shard(stream))
             self.stats.released += 1
+            metrics.LEASE_EVENTS.labels("released").inc()
             self._drop(stream, "released_over_fair_share")
         for stream in self._consumer.streams:
             if len(self._shards) >= share:
@@ -248,6 +260,7 @@ class Tracker:
             epoch = await leases.acquire(stream_shard(stream))
             if epoch is not None:
                 self.stats.acquired += 1
+                metrics.LEASE_EVENTS.labels("acquired").inc()
                 await self._take(stream, epoch)
 
     async def release_all(self) -> None:
@@ -260,6 +273,7 @@ class Tracker:
         await self._leases.forget()
 
     async def process_batch(self, entries: Sequence[Entry]) -> None:
+        started = time.perf_counter()
         effects = Effects()
         to_ack: dict[str, list[str]] = {}
         for entry in entries:
@@ -272,6 +286,9 @@ class Tracker:
         await self._commit(effects, [self._shards[s] for s in to_ack], to_ack)
         self.stats.batches += 1
         self.stats.entries += len(entries)
+        metrics.BATCHES.inc()
+        metrics.ENTRIES.inc(len(entries))
+        metrics.BATCH_SECONDS.observe(time.perf_counter() - started)
         log.debug(
             "batch_committed",
             entries=len(entries),
@@ -319,12 +336,15 @@ class Tracker:
                 "entry_deadlettered", shard=shard.shard, entry_id=entry.entry_id, error=repr(exc)
             )
             self.stats.deadlettered += 1
+            metrics.DEADLETTERED.inc()
             return
         if isinstance(decoded, Watermark):
             self.stats.watermarks += 1
             shard.processor.on_watermark(decoded.ts_ms, effects)
         else:
-            shard.processor.on_position(decoded[0], effects)
+            report, ingest_ms = decoded
+            self._ingested_ms[(report.mmsi, report.ts_ms)] = ingest_ms
+            shard.processor.on_position(report, effects)
 
     async def _forward_slow(self, effects: Effects, shards: Sequence[_Shard]) -> None:
         """Send the slow samples, then each moved ``W_k`` (after the samples it covers)."""
@@ -344,16 +364,21 @@ class Tracker:
     async def _commit(
         self, effects: Effects, shards: Sequence[_Shard], to_ack: dict[str, list[str]]
     ) -> None:
+        checkpoints_before = self.stats.checkpoints
         if effects:
             async with self._engine.begin() as conn:  # commits on exit, rolls back on raise
                 if effects.positions:
-                    self.stats.rows_sent += await self._sink(conn, effects.positions)
+                    sent = await self._sink(conn, effects.positions)
+                    self.stats.rows_sent += sent
+                    metrics.ROWS_SENT.inc(sent)
                 writes = await write_events(conn, effects.events)
             self.stats.events_inserted += writes.inserted
             self.stats.events_closed += writes.closed
             self.stats.events_noop += writes.noop
+            self._observe_latency(effects.positions)
         for event in effects.events:
             self.stats.events += 1
+            metrics.EVENTS.labels(event.type.value, event.status.value).inc()
             name = f"{event.type.value}/{event.status.value}"
             self.stats.events_by_type[name] = self.stats.events_by_type.get(name, 0) + 1
             log.info(
@@ -369,16 +394,32 @@ class Tracker:
         await self._forward_slow(effects, shards)
         for shard in shards:
             checkpoint = Checkpoint(shard.epoch, shard.last_id, shard.processor.snapshot())
+            began = time.perf_counter()
             try:
                 await self._checkpoints.commit(
                     shard.shard, shard.epoch, checkpoint, to_ack.get(shard.stream, [])
                 )
             except FencedError:
                 self.stats.lost += 1
+                metrics.LEASE_EVENTS.labels("lost").inc()
                 self._drop(shard.stream, "fenced")
                 continue
+            metrics.CHECKPOINT_SECONDS.observe(time.perf_counter() - began)
             self.stats.checkpoints += 1
+        metrics.CHECKPOINTS.inc(self.stats.checkpoints - checkpoints_before)
+        metrics.CHECKPOINT_BYTES.inc(self._checkpoints.bytes_written - self.stats.checkpoint_bytes)
         self.stats.checkpoint_bytes = self._checkpoints.bytes_written
+
+    def _observe_latency(self, fixes: Sequence[StoredFix]) -> None:
+        """Ingest->commit wall time of every fix just committed (the reorder wait included)."""
+        now = wall_clock_ms()
+        for fix in fixes:
+            stamp = self._ingested_ms.pop((fix.report.mmsi, fix.report.ts_ms), None)
+            if stamp is not None:
+                metrics.INGEST_TO_COMMIT.observe(max(0, now - stamp) / 1000)
+        if len(self._ingested_ms) > INFLIGHT_MAX:
+            for key in list(islice(self._ingested_ms, INFLIGHT_MAX // 2)):
+                del self._ingested_ms[key]
 
 
 async def run_tracker(

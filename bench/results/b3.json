@@ -9,30 +9,39 @@
     {
       "n": 1000,
       "pairs": 4767,
-      "h3_ms": 6.38,
-      "naive_ms": 276.5,
-      "speedup": 43.3
+      "h3_ms": 7.19,
+      "naive_ms": 587.69,
+      "speedup": 81.8,
+      "postgis_gist_ms": 7.88,
+      "postgis_nogist_ms": 678.19,
+      "postgis_pairs": 4761
     },
     {
       "n": 5000,
       "pairs": 23436,
-      "h3_ms": 33.39,
-      "naive_ms": 17081.98,
-      "speedup": 511.6
+      "h3_ms": 48.09,
+      "naive_ms": 20504.1,
+      "speedup": 426.4,
+      "postgis_gist_ms": 36.64,
+      "postgis_nogist_ms": 11818.6,
+      "postgis_pairs": 23406
     },
     {
       "n": 20000,
       "pairs": 94561,
-      "h3_ms": 169.96,
-      "naive_ms": 315131.19,
-      "speedup": 1854.1
+      "h3_ms": 285.66,
+      "naive_ms": 316413.09,
+      "speedup": 1107.6,
+      "postgis_gist_ms": 219.43,
+      "postgis_nogist_ms": null,
+      "postgis_pairs": 94460
     },
     {
       "n": 50000,
       "pairs": 242979,
-      "h3_ms": 576.18,
+      "h3_ms": 1792.31,
       "naive_ms": null
     }
   ],
-  "note": "h3_ms and naive_ms: best of N runs (5 for h3; naive at n=1000 is the median of 5, a single run for naive at n>=5000); h3 measured in a separate pass from naive. Laptop CPU throttles after ~1 min of load, so best-of is the stable statistic"
+  "note": "Best of N runs (timeit: noise only adds time); naive is a single run from 5,000 vessels up. PostGIS joins a geography column on the spheroid (a few dozen pairs near 500 m differ from the sphere-based H3 count); no-index arm only to 5,000. PostGIS runs on the same laptop as the benchmark, and the laptop throttles under sustained load, so only the order of magnitude between arms is meaningful."
 }

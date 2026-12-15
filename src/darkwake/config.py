@@ -88,6 +88,11 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     log_format: Literal["json", "console"] = "json"
 
+    # Prometheus (DESIGN §1): workers (tracker, rendezvous, ingest) serve /metrics on this port
+    # in a side thread; 0 = off. The API serves /metrics on its own port. Several workers on
+    # one host (benchmarks) each need their own port.
+    metrics_port: int = Field(default=0, ge=0, le=65535)
+
     # API (DESIGN §7.1). Loopback by default; compose overrides the host (slice 1.5).
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)

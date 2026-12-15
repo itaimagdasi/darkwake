@@ -204,3 +204,37 @@ async def test_deadlettered_entry_is_logged_with_its_shard(
     [entry] = [r for r in records if r["event"] == "entry_deadlettered"]
     assert entry["shard"] == 3
     assert entry["level"] == "warning"
+
+
+def _counter(name: str) -> float:
+    from darkwake.observability.metrics import REGISTRY
+
+    return REGISTRY.get_sample_value(name) or 0.0
+
+
+async def test_tracker_updates_prometheus_metrics(
+    redis_sync: redis.Redis, redis_async: aioredis.Redis, engine: AsyncEngine
+) -> None:
+    """The registry moves by exactly what the stats say, and every stored fix is timed."""
+    before = {
+        n: _counter(n)
+        for n in (
+            "darkwake_entries_processed_total",
+            "darkwake_position_rows_sent_total",
+            "darkwake_ingest_to_commit_seconds_count",
+            "darkwake_checkpoints_total",
+        )
+    }
+    await asyncio.to_thread(ingest_fixture, redis_sync)
+
+    stats = await track(redis_async, engine)
+
+    def moved(name: str) -> float:
+        return _counter(name) - before[name]
+
+    assert moved("darkwake_entries_processed_total") == stats.entries
+    assert moved("darkwake_position_rows_sent_total") == stats.rows_sent
+    assert moved("darkwake_checkpoints_total") == stats.checkpoints
+    # One latency observation per distinct stored fix: all of the fixture's rows came from a
+    # message the tracker stamped, so none is missing and none is counted twice.
+    assert moved("darkwake_ingest_to_commit_seconds_count") == EXPECTED_ROWS

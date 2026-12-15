@@ -25,6 +25,7 @@ Anchors (D5 rule 3): each vessel's sample at OPEN and at CLOSE is written in the
 transaction as the event, as ``kind = 'ANCHOR'``.
 """
 
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -42,6 +43,7 @@ from darkwake.detectors.rendezvous import (
 )
 from darkwake.detectors.rendezvous_events import rendezvous_close_event, rendezvous_open_event
 from darkwake.domain.models import PositionKind, StoredFix
+from darkwake.observability import metrics
 from darkwake.observability.logging import get_logger
 from darkwake.services.tracker import PositionSink
 from darkwake.stream.checkpoint import Checkpoint, FencedError, StageCheckpointStore, parse_entry_id
@@ -160,6 +162,7 @@ class RendezvousService:
             await self.process_batch(entries)
 
     async def process_batch(self, entries: Sequence[Entry]) -> None:
+        started = time.perf_counter()
         effects = Effects()
         ids: list[str] = []
         for entry in entries:
@@ -171,6 +174,8 @@ class RendezvousService:
         await self._commit(effects, ids)
         self.stats.batches += 1
         self.stats.entries += len(entries)
+        metrics.RENDEZVOUS_ENTRIES.inc(len(entries))
+        metrics.RENDEZVOUS_TICK_SECONDS.observe(time.perf_counter() - started)
 
     async def _apply(self, entry: Entry, effects: Effects) -> None:
         if entry.fields is None:
@@ -213,6 +218,7 @@ class RendezvousService:
         for event in effects.events:
             name = f"{event.type.value}/{event.status.value}"
             self.stats.by_type[name] = self.stats.by_type.get(name, 0) + 1
+            metrics.EVENTS.labels(event.type.value, event.status.value).inc()
             log.info(
                 "anomaly",
                 key=event.key,

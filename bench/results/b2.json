@@ -1,0 +1,63 @@
+{
+  "benchmark": "B2",
+  "shards": 8,
+  "replay": "kattegat-2026-12-10T06-12.csv",
+  "machine": "Windows AMD64 Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+  "runs": [
+    {
+      "allowed_lateness_s": 0.0,
+      "trackers": 2,
+      "offered_per_s": 2000,
+      "sent": 120000,
+      "send_seconds": 60.0,
+      "achieved_per_s": 2000,
+      "producer_max_behind_ms": 262.3,
+      "event_speedup": 24.4,
+      "max_lag_entries": 178,
+      "catch_up_s": 0.3,
+      "observations": 61537,
+      "latency_ms": {
+        "p50": 39,
+        "p95": 124,
+        "p99": 180
+      }
+    },
+    {
+      "allowed_lateness_s": 10.0,
+      "trackers": 2,
+      "offered_per_s": 2000,
+      "sent": 120000,
+      "send_seconds": 60.0,
+      "achieved_per_s": 2000,
+      "producer_max_behind_ms": 295.6,
+      "event_speedup": 24.4,
+      "max_lag_entries": 157,
+      "catch_up_s": 0.3,
+      "observations": 61142,
+      "latency_ms": {
+        "p50": 504,
+        "p95": 619,
+        "p99": 629
+      }
+    },
+    {
+      "allowed_lateness_s": 60.0,
+      "trackers": 2,
+      "offered_per_s": 2000,
+      "sent": 120000,
+      "send_seconds": 60.0,
+      "achieved_per_s": 2000,
+      "producer_max_behind_ms": 72.3,
+      "event_speedup": 24.4,
+      "max_lag_entries": 135,
+      "catch_up_s": 0.3,
+      "observations": 59050,
+      "latency_ms": {
+        "p50": 2433,
+        "p95": 3837,
+        "p99": 3967
+      }
+    }
+  ],
+  "note": "Latency = commit time - ingest stamp, for every persisted fix (10 s sampling), so the reorder buffer's wait for the watermark is included. Quantiles are interpolated inside x1.6 histogram buckets. At this offered rate event time runs faster than wall time, so ALLOWED_LATENESS (event time) costs lateness / speedup of wall time."
+}

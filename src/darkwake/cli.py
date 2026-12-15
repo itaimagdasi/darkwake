@@ -19,6 +19,7 @@ from darkwake.ingest.files import open_csv
 from darkwake.ingest.replay_clock import ReplayClock
 from darkwake.ingest.runner import run_ingest
 from darkwake.ingest.watermarks import WatermarkEmitter
+from darkwake.observability import metrics
 from darkwake.observability.logging import configure_logging
 from darkwake.services.rendezvous import rendezvous_config, run_rendezvous
 from darkwake.services.tracker import processor_config, run_tracker
@@ -37,6 +38,12 @@ def parse_speed(text: str) -> float | None:
     if speed <= 0:
         raise argparse.ArgumentTypeError("speed must be > 0 or 'max'")
     return speed
+
+
+def start_metrics(port: int) -> None:
+    """Serve this worker's /metrics (0 = off). The ingestor is one-shot: nothing to scrape."""
+    if port:
+        metrics.serve_metrics(port)
 
 
 def ingest(path: Path, speed: float | None) -> int:
@@ -77,6 +84,7 @@ def serve_api() -> int:
 async def track(until_idle: bool) -> int:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_format)
+    start_metrics(settings.metrics_port)
     client = aioredis.Redis.from_url(str(settings.redis_url))
     engine = make_engine(str(settings.database_url))
     worker_id = settings.tracker_id or f"{socket.gethostname()}-{os.getpid()}"
@@ -121,6 +129,7 @@ async def track(until_idle: bool) -> int:
 async def rendezvous(until_idle: bool) -> int:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_format)
+    start_metrics(settings.metrics_port)
     client = aioredis.Redis.from_url(str(settings.redis_url))
     engine = make_engine(str(settings.database_url))
     consumer = ShardConsumer(

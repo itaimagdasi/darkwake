@@ -13,6 +13,7 @@ from darkwake.api.hub import EventHub, Frame, Subscription
 from darkwake.api.schemas import event_message_from_row
 from darkwake.db.event_queries import EventFilter, fetch_events
 from darkwake.observability.logging import get_logger
+from darkwake.observability.metrics import WS_CLIENTS, WS_DROPPED
 
 log = get_logger(__name__)
 
@@ -123,10 +124,15 @@ async def events_socket(websocket: WebSocket) -> None:
         for m in map(event_message_from_row, reversed(rows))
     ]
     log.info("ws_connected", clients=hub.subscriber_count, snapshot=len(snapshot))
+    WS_CLIENTS.inc()
     try:
         outcome = await serve_subscriber(
             websocket, hub, sub, snapshot, state.settings.ws_close_timeout_s
         )
     except WebSocketDisconnect:
         outcome = Outcome.DISCONNECTED
+    finally:
+        WS_CLIENTS.dec()
+    if outcome is Outcome.DROPPED:
+        WS_DROPPED.inc()
     log.info("ws_closed", outcome=outcome.value, clients=hub.subscriber_count)

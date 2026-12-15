@@ -58,6 +58,9 @@ services:
   tracker:
     <<: *app
     command: ["track"]
+    environment:
+      <<: *app-env
+      DARKWAKE_METRICS_PORT: "9100" # container network only; Prometheus scrapes it (profile below)
     # Scalable: `docker compose up --scale tracker=3`. No container_name and no published port,
     # so replicas do not collide; each gets its own hostname, hence its own worker id.
     depends_on:
@@ -67,6 +70,9 @@ services:
   rendezvous:
     <<: *app
     command: ["rendezvous"]
+    environment:
+      <<: *app-env
+      DARKWAKE_METRICS_PORT: "9100"
     depends_on:
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
@@ -122,6 +128,35 @@ services:
       - ${REPLAY_FILE:-./tests/fixtures/mini.csv}:/replay/input.csv:ro
     depends_on:
       redis: { condition: service_healthy }
+
+  # ------------------------------------------------------------ observability (optional)
+  #   docker compose --profile observability up -d
+  # Prometheus http://127.0.0.1:9090, Grafana http://127.0.0.1:3000 (anonymous viewer).
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: ["observability"]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=2d"]
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    profiles: ["observability"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true" # local demo only; loopback-bound below
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
 
 volumes:
   pgdata:

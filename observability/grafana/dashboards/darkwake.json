@@ -1,0 +1,64 @@
+{
+  "title": "DarkWake",
+  "uid": "darkwake",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "Entries processed / s (per tracker)",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "rate(darkwake_entries_processed_total[30s])", "legendFormat": "{{instance}}" }]
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "Ingest to commit latency (p50 / p95 / p99)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum by (le) (rate(darkwake_ingest_to_commit_seconds_bucket[1m])))", "legendFormat": "p50" },
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(darkwake_ingest_to_commit_seconds_bucket[1m])))", "legendFormat": "p95" },
+        { "expr": "histogram_quantile(0.99, sum by (le) (rate(darkwake_ingest_to_commit_seconds_bucket[1m])))", "legendFormat": "p99" }
+      ]
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "Anomaly events / min by type",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "sum by (type, status) (rate(darkwake_events_total[1m])) * 60", "legendFormat": "{{type}} {{status}}" }]
+    },
+    {
+      "id": 4, "type": "stat", "title": "Shards owned (sum over trackers)",
+      "gridPos": { "x": 12, "y": 8, "w": 6, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "sum(darkwake_shards_owned)" }]
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "Lease transitions",
+      "gridPos": { "x": 18, "y": 8, "w": 6, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "expr": "sum by (outcome) (increase(darkwake_lease_events_total[1m]))", "legendFormat": "{{outcome}}" }]
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "Checkpoint seconds (p95) and API p95",
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(darkwake_checkpoint_seconds_bucket[1m])))", "legendFormat": "checkpoint p95" },
+        { "expr": "histogram_quantile(0.95, sum by (le, route) (rate(darkwake_api_request_seconds_bucket[1m])))", "legendFormat": "api {{route}} p95" }
+      ]
+    },
+    {
+      "id": 7, "type": "timeseries", "title": "Dead-lettered entries and dropped WebSocket clients",
+      "gridPos": { "x": 12, "y": 16, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "expr": "sum(increase(darkwake_deadlettered_total[5m]))", "legendFormat": "deadlettered (5m)" },
+        { "expr": "sum(increase(darkwake_ws_dropped_total[5m]))", "legendFormat": "ws dropped (5m)" }
+      ]
+    }
+  ]
+}
