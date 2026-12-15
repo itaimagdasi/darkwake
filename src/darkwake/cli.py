@@ -1,17 +1,24 @@
 """``darkwake`` command line: one entrypoint per service (DESIGN §1)."""
 
 import argparse
+import asyncio
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
 import redis
+import redis.asyncio as aioredis
 
 from darkwake.config import get_settings
+from darkwake.db.engine import make_engine
 from darkwake.ingest.files import open_csv
 from darkwake.ingest.replay_clock import ReplayClock
 from darkwake.ingest.runner import run_ingest
+from darkwake.services.tracker import run_tracker
+from darkwake.stream.consumer import ShardConsumer
 from darkwake.stream.producer import ShardedProducer
+from darkwake.stream.sharding import raw_stream
 
 
 def parse_speed(text: str) -> float | None:
@@ -38,6 +45,33 @@ def ingest(path: Path, speed: float | None) -> int:
     return 0
 
 
+async def track(until_idle: bool) -> int:
+    settings = get_settings()
+    client = aioredis.Redis.from_url(str(settings.redis_url))
+    engine = make_engine(str(settings.database_url))
+    consumer = ShardConsumer(
+        client,
+        [raw_stream(k) for k in range(settings.shard_count)],
+        consumer=settings.tracker_id,
+        count=settings.tracker_read_count,
+        block_ms=settings.tracker_block_ms,
+    )
+    started = time.perf_counter()
+    try:
+        stats = await run_tracker(consumer, engine, stop_when_idle=until_idle)
+    finally:
+        await engine.dispose()
+        await client.aclose()
+    elapsed = time.perf_counter() - started
+    print(
+        f"tracked {stats.entries:,} entries in {stats.batches:,} batches in {elapsed:.1f}s "
+        f"({stats.entries / elapsed if elapsed else 0:,.0f} entries/s); "
+        f"rows sent {stats.rows_sent:,}, dead-lettered {stats.deadlettered}, "
+        f"missing {stats.missing}"
+    )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="darkwake")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -46,7 +80,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ing.add_argument(
         "--speed", type=parse_speed, default=100.0, help="replay speed multiplier, or 'max'"
     )
+    trk = sub.add_parser("track", help="consume the shard streams into PostGIS")
+    trk.add_argument("--until-idle", action="store_true", help="exit when the streams are drained")
     args = parser.parse_args(argv)
+    if args.command == "track":
+        return asyncio.run(track(args.until_idle))
     return ingest(args.path, args.speed)
 
 

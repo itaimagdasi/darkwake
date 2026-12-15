@@ -26,6 +26,12 @@ class Settings(BaseSettings):
     shard_count: int = Field(default=8, ge=1, le=1024)
     ingest_batch_size: int = Field(default=200, ge=1, le=10_000)
 
+    # Phase 1: one tracker owns all shards. The name must be stable across restarts:
+    # Redis keeps unacked entries per consumer name, and a restart re-reads them by it.
+    tracker_id: str = Field(default="tracker-0", min_length=1)
+    tracker_read_count: int = Field(default=500, ge=1, le=10_000)  # per stream per read
+    tracker_block_ms: int = Field(default=1000, ge=1)
+
 
 @lru_cache
 def get_settings() -> Settings:
