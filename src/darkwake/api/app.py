@@ -1,5 +1,6 @@
 """FastAPI application: wiring only. Resources are passed in, so tests can supply fakes."""
 
+import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
@@ -7,7 +8,9 @@ import redis.asyncio as aioredis
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from darkwake.api import health, tracks
+from darkwake.api import events, health, tracks, ws
+from darkwake.api.feed import EventFeed
+from darkwake.api.hub import EventHub
 from darkwake.api.middleware import AccessLogMiddleware
 from darkwake.api.readiness import (
     Check,
@@ -30,16 +33,20 @@ def create_app(
     engine: AsyncEngine,
     readiness_checks: Mapping[str, Check],
     lifespan: Lifespan | None = None,
+    hub: EventHub | None = None,
 ) -> FastAPI:
     app = FastAPI(title="DarkWake", version="0.1.0", lifespan=lifespan)
     app.state.settings = settings
     app.state.engine = engine
     app.state.readiness_checks = dict(readiness_checks)
     app.state.readiness_timeout_s = settings.readiness_timeout_s
+    app.state.hub = hub or EventHub(settings.ws_queue_size)
 
     app.add_middleware(AccessLogMiddleware)
     app.include_router(health.router)
     app.include_router(tracks.router)
+    app.include_router(events.router)
+    app.include_router(ws.router)
     return app
 
 
@@ -55,12 +62,18 @@ def create_app_from_env() -> FastAPI:
         "migrations": migrations_check(engine, migrations_head(settings.alembic_ini)),
     }
 
+    hub = EventHub(settings.ws_queue_size)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        # One task reads the `events` stream for the whole process; clients hang off the hub.
+        feed = asyncio.create_task(EventFeed(client, hub).run(), name="event-feed")
         log.info("api_started", shards=settings.shard_count)
         yield
+        feed.cancel()
+        await asyncio.gather(feed, return_exceptions=True)
         await engine.dispose()
         await client.aclose()
         log.info("api_stopped")
 
-    return create_app(settings, engine, checks, lifespan)
+    return create_app(settings, engine, checks, lifespan, hub)

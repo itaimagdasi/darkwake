@@ -98,6 +98,14 @@ class Settings(BaseSettings):
     track_simplify_over: int = Field(default=2000, ge=2)
     track_simplify_tolerance_deg: float = Field(default=0.0005, gt=0)
 
+    # Live feed (DESIGN §7.1). Each WebSocket client gets a queue of this size; a client that
+    # lets it fill is disconnected (1013) instead of stalling the others.
+    ws_queue_size: int = Field(default=100, ge=1)
+    ws_snapshot_size: int = Field(default=50, ge=0)  # events sent on connect, before live ones
+    ws_close_timeout_s: float = Field(default=1.0, gt=0)  # how long a close frame may take
+    events_max_limit: int = Field(default=200, ge=1)  # page size cap for GET /events
+    events_default_limit: int = Field(default=50, ge=1)
+
     @model_validator(mode="after")
     def _renew_before_expiry(self) -> Self:
         if self.lease_renew_ms >= self.lease_ttl_ms:
