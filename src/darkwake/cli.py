@@ -2,6 +2,8 @@
 
 import argparse
 import asyncio
+import os
+import socket
 import sys
 import time
 from collections.abc import Sequence
@@ -20,6 +22,7 @@ from darkwake.observability.logging import configure_logging
 from darkwake.services.tracker import processor_config, run_tracker
 from darkwake.stream.consumer import ShardConsumer
 from darkwake.stream.events import EventPublisher
+from darkwake.stream.lease import LeaseStore
 from darkwake.stream.producer import ShardedProducer
 from darkwake.stream.sharding import raw_stream
 
@@ -73,12 +76,14 @@ async def track(until_idle: bool) -> int:
     configure_logging(settings.log_level, settings.log_format)
     client = aioredis.Redis.from_url(str(settings.redis_url))
     engine = make_engine(str(settings.database_url))
+    worker_id = settings.tracker_id or f"{socket.gethostname()}-{os.getpid()}"
     consumer = ShardConsumer(
         client,
         [raw_stream(k) for k in range(settings.shard_count)],
-        consumer=settings.tracker_id,
+        consumer=worker_id,
         count=settings.tracker_read_count,
-        block_ms=settings.tracker_block_ms,
+        block_ms=min(settings.tracker_block_ms, settings.lease_renew_ms),
+        max_deliveries=settings.max_deliveries,
     )
     started = time.perf_counter()
     try:
@@ -88,6 +93,8 @@ async def track(until_idle: bool) -> int:
             processor_config(settings),
             publisher=EventPublisher(client),
             stop_when_idle=until_idle,
+            leases=LeaseStore(client, worker_id, settings.lease_ttl_ms),
+            renew_ms=settings.lease_renew_ms,
         )
     finally:
         await engine.dispose()
@@ -99,6 +106,8 @@ async def track(until_idle: bool) -> int:
         f"({stats.entries / elapsed if elapsed else 0:,.0f} entries/s); "
         f"rows sent {stats.rows_sent:,}, dead-lettered {stats.deadlettered}, "
         f"missing {stats.missing}, skipped {stats.skipped}; "
+        f"leases acquired {stats.acquired}, released {stats.released}, lost {stats.lost}, "
+        f"claimed {stats.claimed}; "
         f"events: {events or 'none'}; restored {stats.restored} shards, "
         f"{stats.checkpoints:,} checkpoints ({stats.checkpoint_bytes / 1e6:,.1f} MB)"
     )

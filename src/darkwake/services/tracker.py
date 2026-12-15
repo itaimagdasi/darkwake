@@ -1,9 +1,16 @@
 """Tracker service: shard streams -> per-vessel detection -> PostGIS, with checkpoints.
 
-On start, per shard (DESIGN §3.3 steps 1-2, static ownership until slice 3.1):
+Owning a shard (DESIGN §3.3 steps 1-3). With a :class:`LeaseStore` (N trackers):
 
-    take the shard     INCR epoch:shard:{k}           our fencing token
-    restore            GET  ckpt:shard:{k}            state after every acked entry
+    acquire     lease:shard:{k} + INCR epoch      fencing token; only up to the fair share
+    restore     GET ckpt:shard:{k}                state after every acked entry
+    recover     XAUTOCLAIM everything pending     whoever it was delivered to; processed first
+
+and every ``lease_renew_ms`` the loop renews its leases (a failed renewal drops the shard and
+its in-memory state at once), publishes its heartbeat, gives back shards above its fair
+share and takes free ones below it. Without a lease store (``leases=None``) the tracker
+statically owns every shard, as in Phase 1: it still bumps the epoch, so a second tracker
+started on the same shards fences the first.
 
 Per batch, in this order (the order *is* the correctness argument, §5.2):
 
@@ -18,6 +25,10 @@ from the *old* checkpoint -> the same fixes and events -> ``ON CONFLICT`` / ``WH
 = 'OPEN'`` no-ops. Crash after 4: nothing pending, the checkpoint is the state. In every
 case the result is the one an uninterrupted run gives (P3, P4).
 
+A zombie (its lease expired, a newer owner holds a newer epoch) gets as far as step 3 with
+the same idempotent writes, then fails step 4: it drops that shard and carries on with the
+others. It cannot overwrite the new owner's checkpoint or ack its entries.
+
 A failed batch is fatal for the process, on purpose: step 1 already moved the in-memory
 state past the last checkpoint, so continuing would apply the batch twice. Restarting
 reloads the checkpoint, which is the only state that matches what was acknowledged.
@@ -26,6 +37,7 @@ Entries at or before a shard's checkpointed ``last_id`` are acked without being 
 their effects are already in the restored state (e.g. the group was rewound).
 """
 
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 
@@ -38,10 +50,16 @@ from darkwake.detectors.gap import BBox, GapConfig
 from darkwake.detectors.spoof import SpoofConfig
 from darkwake.domain.models import StoredFix
 from darkwake.observability.logging import get_logger
-from darkwake.stream.checkpoint import Checkpoint, CheckpointStore, parse_entry_id
+from darkwake.stream.checkpoint import (
+    Checkpoint,
+    CheckpointStore,
+    FencedError,
+    parse_entry_id,
+)
 from darkwake.stream.codec import PAYLOAD_FIELD, Watermark, decode_message
 from darkwake.stream.consumer import Entry, ShardConsumer
 from darkwake.stream.events import EventPublisher
+from darkwake.stream.lease import LeaseStore, fair_share
 from darkwake.stream.sharding import stream_shard
 from darkwake.tracking.processor import Effects, ProcessorConfig, ShardProcessor
 
@@ -89,6 +107,10 @@ class TrackerStats:
     watermarks: int = 0
     skipped: int = 0  # at or before the checkpoint: already in the state, acked only
     restored: int = 0  # shards that started from a checkpoint
+    acquired: int = 0  # shard leases taken (with a lease store)
+    released: int = 0  # given back above the fair share
+    lost: int = 0  # lease expired under us, or the checkpoint script said we were fenced
+    claimed: int = 0  # entries recovered with XAUTOCLAIM when taking a shard
     events: int = 0  # emitted by the detectors (before idempotency)
     events_inserted: int = 0
     events_closed: int = 0
@@ -125,6 +147,8 @@ class Tracker:
         processor_factory: ProcessorFactory,
         publisher: EventPublisher | None = None,
         sink: PositionSink = insert_positions,
+        leases: LeaseStore | None = None,
+        renew_ms: int = 5000,
     ) -> None:
         self._consumer = consumer
         self._engine = engine
@@ -132,8 +156,15 @@ class Tracker:
         self._factory = processor_factory
         self._publisher = publisher
         self._sink = sink
+        self._leases = leases
+        self._renew_s = renew_ms / 1000
+        self._next_maintenance = 0.0
         self._shards: dict[str, _Shard] = {}
         self.stats = TrackerStats()
+
+    @property
+    def owned_shards(self) -> list[int]:
+        return sorted(s.shard for s in self._shards.values())
 
     def processor(self, shard: int) -> ShardProcessor:
         """The live state of one shard (tests and diagnostics)."""
@@ -141,24 +172,81 @@ class Tracker:
 
     async def start(self) -> None:
         await self._consumer.ensure_groups()
+        if self._leases is None:
+            for stream in self._consumer.streams:
+                epoch = await self._checkpoints.acquire(stream_shard(stream))
+                await self._take(stream, epoch)
+        else:
+            await self._maintain()
+
+    async def _take(self, stream: str, epoch: int) -> None:
+        """Restore a shard we now own, then process what was pending on it."""
+        shard = stream_shard(stream)
+        state = _Shard(shard, stream, epoch, self._factory())
+        checkpoint = await self._checkpoints.load(shard)
+        if checkpoint is not None:
+            state.processor.restore(checkpoint.state)
+            if checkpoint.last_id is not None:
+                state.advance(checkpoint.last_id)
+            self.stats.restored += 1
+        self._shards[stream] = state
+        pending = await self._consumer.assign(stream)
+        self.stats.claimed += len(pending)
+        log.info(
+            "shard_started",
+            shard=shard,
+            epoch=epoch,
+            restored=checkpoint is not None,
+            last_id=state.last_id,
+            claimed=len(pending),
+        )
+        if pending:
+            await self.process_batch(pending)
+
+    def _drop(self, stream: str, reason: str) -> None:
+        """Forget a shard: stop reading it and discard its state (the checkpoint is the truth)."""
+        self._shards.pop(stream)
+        self._consumer.unassign(stream)
+        log.warning("shard_dropped", shard=stream_shard(stream), reason=reason)
+
+    async def _maintain(self) -> None:
+        """Heartbeat, renew, rebalance. Runs between batches, so no shard is mid-batch."""
+        leases = self._leases
+        if leases is None:
+            return
+        self._next_maintenance = time.monotonic() + self._renew_s
+        await leases.heartbeat()
+        for stream in list(self._shards):
+            if not await leases.renew(stream_shard(stream)):
+                self.stats.lost += 1
+                self._drop(stream, "lease_lost")
+        share = fair_share(len(self._consumer.streams), await leases.live_workers())
+        # Over the share (a worker joined): give back the highest shards. Between batches
+        # every delivered entry is acked, so the next owner starts from the checkpoint.
+        for stream in sorted(self._shards, key=stream_shard, reverse=True)[
+            : max(0, len(self._shards) - share)
+        ]:
+            await leases.release(stream_shard(stream))
+            self.stats.released += 1
+            self._drop(stream, "released_over_fair_share")
         for stream in self._consumer.streams:
-            shard = stream_shard(stream)
-            epoch = await self._checkpoints.acquire(shard)
-            state = _Shard(shard, stream, epoch, self._factory())
-            checkpoint = await self._checkpoints.load(shard)
-            if checkpoint is not None:
-                state.processor.restore(checkpoint.state)
-                if checkpoint.last_id is not None:
-                    state.advance(checkpoint.last_id)
-                self.stats.restored += 1
-            log.info(
-                "shard_started",
-                shard=shard,
-                epoch=epoch,
-                restored=checkpoint is not None,
-                last_id=state.last_id,
-            )
-            self._shards[stream] = state
+            if len(self._shards) >= share:
+                break
+            if stream in self._shards:
+                continue
+            epoch = await leases.acquire(stream_shard(stream))
+            if epoch is not None:
+                self.stats.acquired += 1
+                await self._take(stream, epoch)
+
+    async def release_all(self) -> None:
+        """Graceful stop: give every lease and the heartbeat back so the others take over now."""
+        if self._leases is None:
+            return
+        for stream in list(self._shards):
+            await self._leases.release(stream_shard(stream))
+            self._drop(stream, "stopped")
+        await self._leases.forget()
 
     async def process_batch(self, entries: Sequence[Entry]) -> None:
         effects = Effects()
@@ -194,6 +282,8 @@ class Tracker:
         """
         await self.start()
         while True:
+            if self._leases is not None and time.monotonic() >= self._next_maintenance:
+                await self._maintain()
             entries = await self._consumer.read()
             if not entries:
                 if stop_when_idle:
@@ -252,9 +342,14 @@ class Tracker:
             await self._publisher.publish(effects.events)  # after COMMIT, before XACK
         for shard in shards:
             checkpoint = Checkpoint(shard.epoch, shard.last_id, shard.processor.snapshot())
-            await self._checkpoints.commit(
-                shard.shard, shard.epoch, checkpoint, to_ack.get(shard.stream, [])
-            )
+            try:
+                await self._checkpoints.commit(
+                    shard.shard, shard.epoch, checkpoint, to_ack.get(shard.stream, [])
+                )
+            except FencedError:
+                self.stats.lost += 1
+                self._drop(shard.stream, "fenced")
+                continue
             self.stats.checkpoints += 1
         self.stats.checkpoint_bytes = self._checkpoints.bytes_written
 
@@ -266,6 +361,8 @@ async def run_tracker(
     publisher: EventPublisher | None = None,
     sink: PositionSink = insert_positions,
     stop_when_idle: bool = False,
+    leases: LeaseStore | None = None,
+    renew_ms: int = 5000,
 ) -> TrackerStats:
     """Wire a :class:`Tracker` with checkpoints on the consumer's own Redis and group."""
     cfg = config or ProcessorConfig()
@@ -276,5 +373,10 @@ async def run_tracker(
         lambda: ShardProcessor(cfg),
         publisher,
         sink,
+        leases,
+        renew_ms,
     )
-    return await tracker.run(stop_when_idle)
+    stats = await tracker.run(stop_when_idle)
+    if stop_when_idle:  # a finite input is done: hand the shards back (a crash never gets here)
+        await tracker.release_all()
+    return stats

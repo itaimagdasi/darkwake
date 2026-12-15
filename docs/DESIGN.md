@@ -112,13 +112,15 @@ epoch key   epoch:shard:{k}  = INCR on every successful acquire   (fencing token
 
 1. **Acquire** the lease (greedy, up to a fair share `ceil(K / live_workers)`, where live workers are counted from `hb:worker:*` heartbeat keys). Read `epoch`.
 2. **Restore** the shard state from checkpoint `ckpt:shard:{k}` (§5.2).
-3. **Recover in-flight work:** `XAUTOCLAIM ais.raw:{k} trackers <me> <min-idle=lease_ttl> 0-0` until the cursor returns `0-0`, and process those entries first. Because the previous owner's lease has already expired, idle ≥ TTL safely means "abandoned". Entries reported as deleted are logged and skipped.
+3. **Recover in-flight work:** `XAUTOCLAIM ais.raw:{k} trackers <me> 0 0-0` (**min-idle = 0**) until the cursor returns `0-0`, and process those entries first. The lease is the authority: once we hold it, every pending entry is abandoned by definition. An idle threshold of the lease TTL would miss entries delivered shortly before the old owner died, because its lease can expire less than a TTL after that delivery. Entries reported as deleted are counted and skipped.
 4. **Steady state:** `XREADGROUP GROUP trackers <me> COUNT 500 BLOCK 1000 STREAMS ais.raw:{k} >`.
 5. **Per batch:** run detectors → one Postgres transaction (positions + events, idempotent) → **one Lua script** that checks `epoch == my_epoch`, then writes the checkpoint and `XACK`s the batch. A zombie worker whose lease expired fails the epoch check and cannot overwrite a newer owner's checkpoint.
 6. **Poison messages:** before processing reclaimed entries, read their delivery count with `XPENDING`. If count > `MAX_DELIVERIES` (5), copy the entry to `deadletter`, `XACK` it, and increment a metric.
 7. **Lease lost** (renewal fails) → stop the shard immediately and drop its in-memory state.
 
 **Why the fence covers only the checkpoint:** the DB writes are idempotent and deterministic (P3, P4). A zombie that writes the same rows a second time is harmless. A zombie that overwrites the checkpoint with *older* state is not.
+
+**Fair-share release (slice 3.1):** a worker also *gives back* shards above its fair share (highest shard numbers first, between batches, when every delivered entry is acked). Without it the first worker to start would keep all K shards and a later one would never get any. A restart under the same worker id may re-acquire its own lease at once; the epoch bump still fences the old incarnation, so worker ids must be unique among live workers.
 
 **Phase 1 simplification:** one tracker owns all K shards statically, with no leases. Leases and takeover arrive in Phase 3 as their own slice.
 
@@ -476,7 +478,7 @@ Each slice ends in something **runnable and tested**. "Own it" lists what you sh
 ### Phase 3 · Distribution, spatial join, live UI (week 3)
 | Slice | Deliverable | Done when | Own it |
 |-------|-------------|-----------|--------|
-| 3.1 | Leases + epoch fencing + XAUTOCLAIM takeover + deadletter; N trackers | chaos test: kill 1 of 2 → survivor takes shards; **event diff empty** | leases, fencing tokens, PEL |
+| 3.1 ✅ | Leases + epoch fencing + XAUTOCLAIM takeover + deadletter; N trackers | chaos test: kill 1 of 2 → survivor takes shards; **event diff empty** | leases, fencing tokens, PEL |
 | 3.2 | `spatial_index.py`: naive + H3 join; Hypothesis equivalence test | property test passes; B3 script runs | H3, resolution choice, complexity |
 | 3.3 | Rendezvous stage: slow samples, global watermark, pair state machine with hysteresis | e2e on fixture with synthetic pair → one OPEN + one CLOSE | repartitioning, min-watermark, hysteresis |
 | 3.4 | `/events` (keyset) + `/ws/events` fan-out with bounded queues | slow-client test gets disconnected, others unaffected | WebSocket backpressure |

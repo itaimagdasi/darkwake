@@ -28,7 +28,6 @@ from darkwake.services.tracker import PositionSink, Tracker, TrackerStats
 from darkwake.stream.checkpoint import (
     Checkpoint,
     CheckpointStore,
-    FencedError,
     checkpoint_key,
     decode_checkpoint,
     epoch_key,
@@ -250,9 +249,12 @@ async def test_zombie_worker_is_fenced_and_cannot_overwrite_the_checkpoint(
     await successor.start()  # epoch 2: the zombie's token is stale
 
     consumer = ShardConsumer(redis_async, STREAMS, "tracker-0", count=READ_COUNT, block_ms=50)
-    with pytest.raises(FencedError):
-        await zombie.process_batch(await consumer.read())
+    for stream in STREAMS:
+        await consumer.assign(stream)
+    await zombie.process_batch(await consumer.read())  # DB rows land, the checkpoint script refuses
 
+    assert zombie.stats.lost == K  # every shard fenced and dropped; no exception, no overwrite
+    assert zombie.owned_shards == []
     for k in range(K):
         assert await redis_async.get(checkpoint_key(k)) is None  # nothing written
         assert await redis_async.get(epoch_key(k)) == b"2"

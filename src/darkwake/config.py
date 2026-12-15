@@ -7,9 +7,9 @@ and the tests all build connections from :class:`Settings`, never from hard-code
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import Field, PostgresDsn, RedisDsn
+from pydantic import Field, PostgresDsn, RedisDsn, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -59,9 +59,16 @@ class Settings(BaseSettings):
     # Unset = the edge rule has nothing to measure against and is off.
     replay_bbox: tuple[float, float, float, float] | None = None
 
-    # Phase 1: one tracker owns all shards. The name must be stable across restarts:
-    # Redis keeps unacked entries per consumer name, and a restart re-reads them by it.
-    tracker_id: str = Field(default="tracker-0", min_length=1)
+    # Worker identity (DESIGN §3.3). Unique among live workers: it names the lease owner, the
+    # heartbeat and the Redis consumer. Unset = "<hostname>-<pid>" (a restart is then a
+    # takeover by XAUTOCLAIM); set it to make a restart reclaim its own leases at once.
+    tracker_id: str | None = Field(default=None, min_length=1)
+    # Shard leases: owner renews every `lease_renew_ms`, expires after `lease_ttl_ms`. The TTL
+    # is the failover time after a hard kill; renew must be well under it (3x here).
+    lease_ttl_ms: int = Field(default=15_000, ge=2)
+    lease_renew_ms: int = Field(default=5_000, ge=1)
+    # An entry delivered more often than this (it kills its worker each time) is dead-lettered.
+    max_deliveries: int = Field(default=5, ge=1)
     tracker_read_count: int = Field(default=500, ge=1, le=10_000)  # per stream per read
     tracker_block_ms: int = Field(default=1000, ge=1)
 
@@ -78,6 +85,12 @@ class Settings(BaseSettings):
     # Tracks with more fixes than this are Douglas-Peucker simplified; ~0.0005 deg is ~55 m.
     track_simplify_over: int = Field(default=2000, ge=2)
     track_simplify_tolerance_deg: float = Field(default=0.0005, gt=0)
+
+    @model_validator(mode="after")
+    def _renew_before_expiry(self) -> Self:
+        if self.lease_renew_ms >= self.lease_ttl_ms:
+            raise ValueError("lease_renew_ms must be below lease_ttl_ms")
+        return self
 
 
 @lru_cache
