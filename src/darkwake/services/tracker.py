@@ -19,12 +19,16 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from darkwake.db.positions import insert_positions
 from darkwake.domain.models import PositionReport
+from darkwake.observability.logging import get_logger
 from darkwake.stream.codec import PAYLOAD_FIELD, decode_position
 from darkwake.stream.consumer import Entry, ShardConsumer
+from darkwake.stream.sharding import stream_shard
 
 type PositionSink = Callable[[AsyncConnection, Sequence[PositionReport]], Awaitable[int]]
 
 PAYLOAD_KEY = PAYLOAD_FIELD.encode()
+
+log = get_logger(__name__)
 
 
 @dataclass
@@ -47,12 +51,19 @@ async def process_batch(
     for entry in entries:
         if entry.fields is None:
             stats.missing += 1
+            log.warning("entry_missing", shard=stream_shard(entry.stream), entry_id=entry.entry_id)
             continue
         try:
             report, _ingest_ms = decode_position(entry.fields[PAYLOAD_KEY])
         except (KeyError, TypeError, ValueError) as exc:  # pydantic/orjson errors are ValueErrors
             # Deterministic failure: retrying the same bytes can never succeed.
             await consumer.deadletter(entry, repr(exc))
+            log.warning(
+                "entry_deadlettered",
+                shard=stream_shard(entry.stream),
+                entry_id=entry.entry_id,
+                error=repr(exc),
+            )
             stats.deadlettered += 1
             continue
         reports.append(report)
@@ -63,6 +74,7 @@ async def process_batch(
     await consumer.ack(entries)  # after the commit, never before
     stats.batches += 1
     stats.entries += len(entries)
+    log.debug("batch_committed", entries=len(entries), decoded=len(reports))
 
 
 async def run_tracker(

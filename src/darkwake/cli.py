@@ -15,6 +15,7 @@ from darkwake.db.engine import make_engine
 from darkwake.ingest.files import open_csv
 from darkwake.ingest.replay_clock import ReplayClock
 from darkwake.ingest.runner import run_ingest
+from darkwake.observability.logging import configure_logging
 from darkwake.services.tracker import run_tracker
 from darkwake.stream.consumer import ShardConsumer
 from darkwake.stream.producer import ShardedProducer
@@ -45,8 +46,23 @@ def ingest(path: Path, speed: float | None) -> int:
     return 0
 
 
+def serve_api() -> int:
+    import uvicorn  # imported lazily: ingest/track never need the web stack
+
+    settings = get_settings()
+    uvicorn.run(
+        "darkwake.api.app:create_app_from_env",
+        factory=True,
+        host=settings.api_host,
+        port=settings.api_port,
+        log_config=None,  # we configure logging ourselves (JSON), uvicorn must not replace it
+    )
+    return 0
+
+
 async def track(until_idle: bool) -> int:
     settings = get_settings()
+    configure_logging(settings.log_level, settings.log_format)
     client = aioredis.Redis.from_url(str(settings.redis_url))
     engine = make_engine(str(settings.database_url))
     consumer = ShardConsumer(
@@ -82,7 +98,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     trk = sub.add_parser("track", help="consume the shard streams into PostGIS")
     trk.add_argument("--until-idle", action="store_true", help="exit when the streams are drained")
+    sub.add_parser("api", help="serve the HTTP API")
     args = parser.parse_args(argv)
+    if args.command == "api":
+        return serve_api()
     if args.command == "track":
         return asyncio.run(track(args.until_idle))
     return ingest(args.path, args.speed)

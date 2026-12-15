@@ -6,6 +6,8 @@ and the tests all build connections from :class:`Settings`, never from hard-code
 """
 
 from functools import lru_cache
+from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, PostgresDsn, RedisDsn
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -31,6 +33,20 @@ class Settings(BaseSettings):
     tracker_id: str = Field(default="tracker-0", min_length=1)
     tracker_read_count: int = Field(default=500, ge=1, le=10_000)  # per stream per read
     tracker_block_ms: int = Field(default=1000, ge=1)
+
+    # Logging (observability/logging.py): JSON in production, readable lines for a terminal.
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    log_format: Literal["json", "console"] = "json"
+
+    # API (DESIGN §7.1). Loopback by default; the container overrides the host in slice 1.5.
+    api_host: str = "127.0.0.1"
+    api_port: int = Field(default=8000, ge=1, le=65535)
+    # Readiness compares the database revision with the head of these migrations.
+    alembic_ini: Path = Path("alembic.ini")
+    readiness_timeout_s: float = Field(default=2.0, gt=0)
+    # Tracks with more fixes than this are Douglas-Peucker simplified; ~0.0005 deg is ~55 m.
+    track_simplify_over: int = Field(default=2000, ge=2)
+    track_simplify_tolerance_deg: float = Field(default=0.0005, gt=0)
 
 
 @lru_cache

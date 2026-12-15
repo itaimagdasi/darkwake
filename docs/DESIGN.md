@@ -455,7 +455,7 @@ Each slice ends in something **runnable and tested**. "Own it" lists what you sh
 | 1.1 ✅ | `dma_csv.py` + Pydantic models + reject reasons | table-driven unit tests incl. 91/181 (and the real lat 91 / lon 0), bad MMSI | Pydantic v2 validation, streaming parse |
 | 1.2 ✅ | `sharding.py` + producer (pipelined XADD to K streams) + replay clock | unit test: stable shard across processes; speed test | stable hashing, pipelining |
 | 1.3 ✅ | Single tracker over all K shards: XREADGROUP → bulk insert → XACK after commit | integration test: fixture → exact row count; **run twice → same count** | at-least-once, idempotency, ack ordering |
-| 1.4 | API `/vessels/{mmsi}/track`, `/health/*`; structlog JSON | curl returns GeoJSON; logs carry `shard`, `mmsi` | async sessions, readiness vs liveness |
+| 1.4 ✅ | API `/vessels/{mmsi}/track`, `/health/*`; structlog JSON | curl returns GeoJSON; logs carry `shard`, `mmsi` | async sessions, readiness vs liveness |
 | 1.5 | All services in compose from one image | `docker compose up` → track visible via curl | multi-stage builds, non-root |
 
 ### Phase 2 · Per-vessel detection (week 2)

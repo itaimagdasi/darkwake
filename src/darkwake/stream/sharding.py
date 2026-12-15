@@ -23,3 +23,11 @@ def shard_for(mmsi: int, shard_count: int) -> int:
 
 def raw_stream(shard: int) -> str:
     return f"{RAW_STREAM_PREFIX}:{shard}"
+
+
+def stream_shard(stream: str) -> int:
+    """Inverse of :func:`raw_stream`: ``ais.raw:3`` -> 3."""
+    prefix, _, number = stream.partition(":")
+    if prefix != RAW_STREAM_PREFIX or not number.isdigit():
+        raise ValueError(f"not a shard stream: {stream!r}")
+    return int(number)

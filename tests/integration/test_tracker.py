@@ -5,6 +5,7 @@ and real PostGIS.
 """
 
 import asyncio
+import json
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from darkwake.db.positions import insert_positions
 from darkwake.domain.models import PositionReport
 from darkwake.ingest.replay_clock import ReplayClock
 from darkwake.ingest.runner import run_ingest
+from darkwake.observability.logging import configure_logging
 from darkwake.services.tracker import PositionSink, TrackerStats, run_tracker
 from darkwake.stream.consumer import DEADLETTER_STREAM, GROUP, ShardConsumer
 from darkwake.stream.producer import ShardedProducer
@@ -175,3 +177,19 @@ async def test_geometry_and_timestamp_round_trip_exactly(
     # First row of GULF PETROLEUM 4 in the fixture: 10/12/2026 06:00:00, 57.696467, 10.624413
     assert (lat, lon) == pytest.approx((57.696467, 10.624413), abs=1e-9)  # not swapped
     assert ts_ms == 1796882400000
+
+
+async def test_deadlettered_entry_is_logged_with_its_shard(
+    redis_async: aioredis.Redis,
+    engine: AsyncEngine,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    configure_logging("INFO", "json")
+    await redis_async.xadd(raw_stream(3), {"d": b"not json"})
+
+    await track(redis_async, engine)
+
+    records = [json.loads(x) for x in capsys.readouterr().out.splitlines() if x.startswith("{")]
+    [entry] = [r for r in records if r["event"] == "entry_deadlettered"]
+    assert entry["shard"] == 3
+    assert entry["level"] == "warning"
