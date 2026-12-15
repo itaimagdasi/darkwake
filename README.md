@@ -3,7 +3,7 @@
 Deterministic, replayable stream processing over public AIS ship-tracking data. It detects
 vessels **going dark**, **position spoofing / teleports**, and **ship-to-ship rendezvous**.
 
-> **Status:** Phase 0 (foundations). Design: [docs/DESIGN.md](docs/DESIGN.md).
+> **Status:** Phase 3 (distribution, live feed). Design: [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Quickstart (dev)
 
@@ -14,6 +14,17 @@ uv sync                                   # create .venv with Python 3.12 + all 
 docker compose up -d --wait postgres redis
 uv run alembic upgrade head               # apply migrations
 ```
+
+## Run the whole stack
+
+```bash
+docker compose up -d --build --wait            # postgres, redis, migrate, tracker, rendezvous, api
+docker compose run --rm ingestor               # replay tests/fixtures/mini.csv at 100x
+curl http://127.0.0.1:8000/vessels/219017081/track
+docker compose up -d --scale tracker=3         # more trackers; shards move by lease
+```
+
+Replay another file with `REPLAY_FILE=data/replay/x.csv REPLAY_SPEED=max docker compose run --rm ingestor`.
 
 ## Data
 

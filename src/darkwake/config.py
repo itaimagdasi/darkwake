@@ -88,7 +88,7 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     log_format: Literal["json", "console"] = "json"
 
-    # API (DESIGN §7.1). Loopback by default; the container overrides the host in slice 1.5.
+    # API (DESIGN §7.1). Loopback by default; compose overrides the host (slice 1.5).
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
     # Readiness compares the database revision with the head of these migrations.

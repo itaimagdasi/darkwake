@@ -1,0 +1,19 @@
+# The build context is sent to the daemon whole: data/ alone is over a gigabyte.
+data/
+.git/
+.github/
+.venv/
+.env
+**/__pycache__/
+*.py[cod]
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+.coverage
+htmlcov/
+tests/
+bench/
+docs/
+Dockerfile
+docker-compose.yml

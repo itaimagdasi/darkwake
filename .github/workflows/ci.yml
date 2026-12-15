@@ -40,6 +40,28 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest tests/unit
 
+  # Slice 1.5: the single image builds, every service starts, and a replayed fixture comes out
+  # of the API.
+  stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and start the stack
+        run: docker compose up -d --build --wait
+      - name: Replay the fixture
+        run: docker compose run --rm ingestor
+      - name: Track is served
+        run: |
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8000/vessels/219017081/track | grep -q LineString && exit 0
+            sleep 2
+          done
+          docker compose logs
+          exit 1
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
   integration:
     runs-on: ubuntu-latest
     steps:

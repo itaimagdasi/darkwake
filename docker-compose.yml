@@ -1,5 +1,15 @@
 name: darkwake
 
+# One image serves every Python service (DESIGN §1); each service only changes the command.
+x-app: &app
+  build: .
+  image: darkwake:dev
+  environment: &app-env
+    # Service names resolve on the compose network; the host-side ports are irrelevant here.
+    DARKWAKE_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-darkwake}:${POSTGRES_PASSWORD:-darkwake}@postgres:5432/${POSTGRES_DB:-darkwake}
+    DARKWAKE_REDIS_URL: redis://redis:6379/0
+  restart: unless-stopped
+
 services:
   postgres:
     image: postgis/postgis:17-3.5
@@ -33,6 +43,70 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  # ------------------------------------------------------------ application (one image)
+  # CI starts `postgres redis` by name, so none of the services below run there.
+
+  # One-shot: apply migrations, then exit. Everything else waits for it to succeed.
+  migrate:
+    <<: *app
+    entrypoint: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  tracker:
+    <<: *app
+    command: ["track"]
+    # Scalable: `docker compose up --scale tracker=3`. No container_name and no published port,
+    # so replicas do not collide; each gets its own hostname, hence its own worker id.
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  rendezvous:
+    <<: *app
+    command: ["rendezvous"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  api:
+    <<: *app
+    command: ["api"]
+    environment:
+      <<: *app-env
+      DARKWAKE_API_HOST: 0.0.0.0 # inside the container; the published port is loopback only
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    healthcheck:
+      # The slim image has no curl; the interpreter is already there. Readiness, not liveness:
+      # `--wait` returns when the API can actually serve (database, Redis, migrations).
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)"
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  # One-shot replay of a DMA file; only runs on request:
+  #   docker compose run --rm ingestor
+  #   REPLAY_FILE=data/replay/x.csv REPLAY_SPEED=max docker compose run --rm ingestor
+  ingestor:
+    <<: *app
+    profiles: ["replay"]
+    command: ["ingest", "/replay/input.csv", "--speed", "${REPLAY_SPEED:-100}"]
+    restart: "no"
+    volumes:
+      - ${REPLAY_FILE:-./tests/fixtures/mini.csv}:/replay/input.csv:ro
+    depends_on:
+      redis: { condition: service_healthy }
 
 volumes:
   pgdata:
