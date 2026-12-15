@@ -12,6 +12,7 @@ from typing import Any
 
 import orjson
 
+from darkwake.domain.events import AnomalyEvent, AnomalyStatus
 from darkwake.domain.models import NavStatus, PositionReport, ShipCategory
 
 SCHEMA_VERSION = 1
@@ -83,3 +84,70 @@ def decode_message(payload: bytes) -> tuple[PositionReport, int] | Watermark:
     if data.get("v") == SCHEMA_VERSION and data.get("type") == "wm":
         return Watermark(ts_ms=int(data["ts"]))
     return _position_from(data)  # raises UnsupportedPayloadError on anything else
+
+
+# ------------------------------------------------------------------ events (DESIGN §3.2)
+
+
+@dataclass(frozen=True, slots=True)
+class EventNotice:
+    """What the live feed needs to know about an event: enough to draw it, not its evidence."""
+
+    op: str  # "open" | "close"
+    id: str
+    key: str
+    type: str
+    status: str
+    mmsi: int
+    other_mmsi: int | None
+    start_ts_ms: int
+    end_ts_ms: int | None
+    score: float
+    lat: float
+    lon: float
+
+
+def encode_event(event: AnomalyEvent) -> bytes:
+    """Notice for an event in its current state; ``op`` follows from the status.
+
+    Deterministic bytes (P3): the same event always encodes identically, so a re-publish
+    after a crash is indistinguishable from the first, and a consumer can dedupe on ``id``.
+    """
+    return orjson.dumps(
+        {
+            "v": SCHEMA_VERSION,
+            "type": "event",
+            "op": "close" if event.status is AnomalyStatus.CLOSED else "open",
+            "id": str(event.id),
+            "key": event.key,
+            "etype": event.type.value,
+            "status": event.status.value,
+            "mmsi": event.mmsi,
+            "other": event.other_mmsi,
+            "start": event.start_ts_ms,
+            "end": event.end_ts_ms,
+            "score": event.score,
+            "lat": event.lat,
+            "lon": event.lon,
+        }
+    )
+
+
+def decode_event(payload: bytes) -> EventNotice:
+    data: dict[str, Any] = orjson.loads(payload)
+    if data.get("v") != SCHEMA_VERSION or data.get("type") != "event":
+        raise UnsupportedPayloadError(f"v={data.get('v')!r} type={data.get('type')!r}")
+    return EventNotice(
+        op=data["op"],
+        id=data["id"],
+        key=data["key"],
+        type=data["etype"],
+        status=data["status"],
+        mmsi=data["mmsi"],
+        other_mmsi=data["other"],
+        start_ts_ms=data["start"],
+        end_ts_ms=data["end"],
+        score=data["score"],
+        lat=data["lat"],
+        lon=data["lon"],
+    )

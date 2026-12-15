@@ -59,7 +59,7 @@ def test_database_url() -> str:
 async def engine(test_database_url: str) -> AsyncIterator[AsyncEngine]:
     engine = create_async_engine(test_database_url)
     async with engine.begin() as conn:
-        await conn.execute(text("TRUNCATE positions"))
+        await conn.execute(text("TRUNCATE positions, anomaly_events"))
     yield engine
     await engine.dispose()
 
