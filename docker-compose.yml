@@ -1,0 +1,39 @@
+name: darkwake
+
+services:
+  postgres:
+    image: postgis/postgis:17-3.5
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-darkwake}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-darkwake} # local-dev default only
+      POSTGRES_DB: ${POSTGRES_DB:-darkwake}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432" # bind to loopback, never 0.0.0.0
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # -h 127.0.0.1 forces a TCP check. During first-boot init the image runs a temporary
+      # server on the Unix socket only, so a socket check would report "ready" too early.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  redis:
+    image: redis:7.4-alpine
+    # AOF with fsync every second: streams survive a Redis restart, losing at most ~1 s of writes.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:
+  redisdata:

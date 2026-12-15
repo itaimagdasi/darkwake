@@ -1,0 +1,38 @@
+import pytest
+from pydantic import ValidationError
+
+from darkwake.config import Settings
+
+ENV_VARS = ("DARKWAKE_DATABASE_URL", "DARKWAKE_REDIS_URL")
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Isolate each test from the developer's shell environment."""
+    for var in ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_defaults_point_at_local_compose_services() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.database_url.scheme == "postgresql+asyncpg"
+    assert settings.database_url.hosts()[0]["host"] == "localhost"
+    assert str(settings.redis_url) == "redis://localhost:6379/0"
+
+
+def test_environment_overrides_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DARKWAKE_DATABASE_URL", "postgresql+asyncpg://u:p@db.internal:6543/x")
+    monkeypatch.setenv("DARKWAKE_REDIS_URL", "redis://cache.internal:6380/2")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.database_url.hosts()[0]["port"] == 6543
+    assert str(settings.redis_url) == "redis://cache.internal:6380/2"
+
+
+def test_rejects_non_postgres_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DARKWAKE_DATABASE_URL", "mysql://u:p@localhost:3306/x")
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
