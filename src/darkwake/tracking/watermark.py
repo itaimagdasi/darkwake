@@ -36,3 +36,11 @@ class Watermark:
             return False
         self._max_ts = ts_ms
         return True
+
+    # ------------------------------------------------------------------ checkpoint (§5.2)
+
+    def snapshot(self) -> int | None:
+        return self._max_ts
+
+    def restore(self, max_ts: int | None) -> None:
+        self._max_ts = max_ts

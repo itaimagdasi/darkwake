@@ -24,11 +24,13 @@ Output order is event-time order for ``Accepted`` fixes, which is what the gap d
 (2.4) and the track sink consume. Pure: no I/O, no clock.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Final
 
 from darkwake.domain.geo import haversine_km, implied_speed_kn
 from darkwake.domain.models import PositionReport, ShipCategory
+from darkwake.tracking.snapshot import Snapshot, report_from_row, report_row
 
 DETECTOR_VERSION: Final = "spoof/1"
 
@@ -123,10 +125,22 @@ class SpoofDetector:
         self.config = config or SpoofConfig()
         self.stats = SpoofStats()
         self._vessels: dict[int, _Vessel] = {}
+        # mmsi -> ts of its oldest held fix, for vessels holding any. Kept in step with
+        # ``_Vessel.held`` so "who is holding?" is O(1) per vessel, not a scan.
+        self._holding: dict[int, int] = {}
 
     @property
     def held(self) -> int:
         return sum(len(v.held) for v in self._vessels.values())
+
+    @property
+    def holding(self) -> Mapping[int, int]:
+        """Vessels with a fix held back for confirmation (a live view, not a copy).
+
+        Downstream detectors have not seen that fix yet: the gap detector must not call
+        such a vessel silent (see ``tracking.processor``).
+        """
+        return self._holding
 
     def on_fix(self, report: PositionReport) -> list[SpoofOutput]:
         """Feed one released fix (event-time order per vessel)."""
@@ -143,6 +157,7 @@ class SpoofDetector:
                 previous, v.last = v.last, report
                 return self._teleport(previous, report, jump, 1)
             v.held.append(report)
+            self._holding[report.mmsi] = report.ts_ms
             return []
         return self._resolve(v, report)
 
@@ -153,7 +168,24 @@ class SpoofDetector:
             out.extend(Unresolved(r) for r in v.held)
             self.stats.unresolved += len(v.held)
             v.held.clear()
+        self._holding.clear()
         return out
+
+    # ------------------------------------------------------------------ checkpoint (§5.2)
+
+    def snapshot(self) -> Snapshot:
+        """``[[mmsi, last, [held, ...]], ...]``. Config and stats are not state: not saved."""
+        return [
+            [mmsi, report_row(v.last), [report_row(h) for h in v.held]]
+            for mmsi, v in self._vessels.items()
+        ]
+
+    def restore(self, data: Snapshot) -> None:
+        self._vessels = {
+            int(mmsi): _Vessel(report_from_row(last), [report_from_row(h) for h in held])
+            for mmsi, last, held in data
+        }
+        self._holding = {m: v.held[0].ts_ms for m, v in self._vessels.items() if v.held}
 
     # ------------------------------------------------------------------ internals
 
@@ -177,6 +209,7 @@ class SpoofDetector:
             out: list[SpoofOutput] = [Glitch(h, anchor, first) for h in v.held]
             self.stats.glitches += len(v.held)
             v.held.clear()
+            del self._holding[report.mmsi]
             v.last = report
             return [*out, *self._accept([report])]
         if self._jump(v.held[-1], report) is None or len(v.held) + 1 >= (
@@ -189,6 +222,7 @@ class SpoofDetector:
             fixes = [*v.held, report]
             teleport = Teleport(anchor, v.held[0], first, held_fixes=len(fixes))
             v.held.clear()
+            del self._holding[report.mmsi]
             v.last = report
             self.stats.teleports += 1
             return [teleport, *self._accept(fixes)]

@@ -28,8 +28,10 @@ Pure: no I/O, no clock.
 """
 
 from enum import StrEnum
+from typing import Any
 
 from darkwake.domain.models import PositionReport
+from darkwake.tracking.snapshot import Snapshot
 
 # 1e-5 degrees is ~1.1 m of latitude. Rounding to integers (not floats) gives exact,
 # hashable, checkpoint-friendly keys: ``round(x, 5)`` would keep float noise around.
@@ -94,3 +96,38 @@ class Deduper:
     @property
     def vessels(self) -> int:
         return len(self._seen)
+
+    # ------------------------------------------------------------------ checkpoint (§5.2)
+
+    def snapshot(self) -> Snapshot:
+        """``[[mmsi, [[ts, *fingerprint_tail], ...]], ...]``, both levels in insertion order.
+
+        The two rounded coordinates are left out: they are a function of the exact ones,
+        so :meth:`restore` recomputes them. Dedupe memory is ~85% of a shard checkpoint
+        (measured on the 6 h replay), so its layout is the one worth keeping compact.
+        """
+        return [
+            [mmsi, [[ts, *fp[2:]] for ts, fp in seen.items()]] for mmsi, seen in self._seen.items()
+        ]
+
+    def restore(self, data: Snapshot) -> None:
+        self._seen = {
+            int(mmsi): {int(row[0]): _fingerprint_from_tail(row[1:]) for row in seen}
+            for mmsi, seen in data
+        }
+
+
+def _fingerprint_from_tail(tail: list[Any]) -> Fingerprint:
+    lat, lon, sog, cog, heading, nav, ship, source = tail
+    return (
+        round(lat * POSITION_SCALE),
+        round(lon * POSITION_SCALE),
+        lat,
+        lon,
+        sog,
+        cog,
+        heading,
+        nav,
+        ship,
+        source,
+    )

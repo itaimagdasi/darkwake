@@ -469,6 +469,9 @@ Each slice ends in something **runnable and tested**. "Own it" lists what you sh
 | 2.3 | `anomaly_events` + deterministic `event_key` + `events` stream | duplicate delivery → one row | idempotency keys, uuid5 |
 | 2.4 | Gap detector + deadline heap (lazy deletion) + coverage/edge rules | unit: open fires on watermark, close computes displacement | heaps, timers without messages |
 | 2.5 | Checkpoint + XACK in one Lua script; restart restores state | integration: kill/restart single worker → identical events | crash windows table (§5.2) |
+| 2.6 | **D5 persistence policy** (§5.1): migration adding `position_kind` + `positions.kind`; 10 s per-vessel sampling *after* detection, last persisted bucket in checkpointed vessel state; anchors (gap last-seen/reappearance, TELEPORT p1/p2/p3) always written with their event; `GLITCH` and `LATE` rows flagged | e2e: every event's anchor fixes exist in `positions`; sampled row count deterministic across replay and kill/restart | persistence policy vs. detection, storage vs. fidelity |
+
+> **Where D5 stands after 2.5:** the tracker stores *every* accepted fix and every late fix, with no `kind` column; glitch fixes and fixes left unresolved at end of input are counted but not stored (without `kind` they would read as track points). Slice 2.6 replaces that with the policy above, and must land before Phase 3.
 
 ### Phase 3 · Distribution, spatial join, live UI (week 3)
 | Slice | Deliverable | Done when | Own it |

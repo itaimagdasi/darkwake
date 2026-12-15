@@ -27,11 +27,21 @@ gap itself first (at the deadline), so ``Opened`` then ``Closed`` is produced wh
 not ``on_watermark`` ran in between. Contract for the shell: feed the fixes a message
 released *before* the watermark that released them.
 
+**Deferred deadlines.** ``on_watermark`` takes ``held_since``: vessels whose next fix
+exists but has not been shown yet (the spoof detector holds it for confirmation), with the
+time of their oldest held fix. A due deadline that such a fix *predates* is kept, not
+fired: the vessel spoke before the deadline, so if the fix is accepted ``on_fix`` re-arms
+it (no gap). If the hold resolves the other way, or the next fix shows the silence
+outlasted it, ``on_fix`` opens the gap itself with the same ``deadline_ms``. A held fix at
+or after the deadline cannot rescue it, so that deadline fires on time. Only the holding
+vessel ever waits; every other vessel's deadlines fire on the shard watermark.
+
 Pure: no I/O, no clock.
 """
 
 import math
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final, Protocol
@@ -39,6 +49,7 @@ from typing import Final, Protocol
 from darkwake.domain.geo import EARTH_RADIUS_KM, haversine_km, implied_speed_kn
 from darkwake.domain.models import NavStatus, PositionReport
 from darkwake.tracking.deadlines import DeadlineHeap
+from darkwake.tracking.snapshot import Snapshot, report_from_row, report_row
 
 DETECTOR_VERSION: Final = "gap/1"
 
@@ -162,6 +173,7 @@ class GapStats:
     opened: int = 0
     closed: int = 0
     out_of_order: int = 0  # contract violations: ignored, never crash the shard
+    deferred: int = 0  # due deadlines kept back because the vessel had a fix held upstream
     ineligible: dict[Ineligible, int] = field(default_factory=dict)
 
 
@@ -228,12 +240,58 @@ class GapDetector:
         self._observe(v, report)
         return out
 
-    def on_watermark(self, watermark_ms: int) -> list[GapOutput]:
-        """The shard watermark moved: open every gap whose deadline it has passed."""
+    def on_watermark(
+        self, watermark_ms: int, held_since: Mapping[int, int] | None = None
+    ) -> list[GapOutput]:
+        """The shard watermark moved: open every gap whose deadline it has passed.
+
+        ``held_since`` maps a vessel to the time of its oldest fix held upstream. Such a
+        vessel keeps a due deadline *older* than that fix (see the module docstring).
+        """
         out: list[GapOutput] = []
+        kept: list[tuple[int, int]] = []
         for deadline, mmsi in self._deadlines.pop_due(watermark_ms):
+            since = None if held_since is None else held_since.get(mmsi)
+            if since is not None and since < deadline:
+                kept.append((deadline, mmsi))
+                continue
             out.append(self._open(self._vessels[mmsi], deadline))
+        # Re-armed after the loop: pushed inside it, they would be due again at once.
+        for deadline, mmsi in kept:
+            self._deadlines.schedule(mmsi, deadline)
+        self.stats.deferred += len(kept)
         return out
+
+    # ------------------------------------------------------------------ checkpoint (§5.2)
+
+    def snapshot(self) -> Snapshot:
+        """Vessels and live deadlines. Config, coverage and stats are not state: not saved."""
+        return {
+            "vessels": [
+                [
+                    mmsi,
+                    report_row(v.last),
+                    list(v.recent_ts),
+                    v.confidence,
+                    None if v.gap is None else [report_row(v.gap.last), v.gap.confidence],
+                ]
+                for mmsi, v in self._vessels.items()
+            ],
+            "deadlines": self._deadlines.snapshot(),
+        }
+
+    def restore(self, data: Snapshot) -> None:
+        n = self.config.track_min_fixes
+        self._vessels = {}
+        for mmsi, last, recent, confidence, gap in data["vessels"]:
+            self._vessels[int(mmsi)] = _Vessel(
+                last=report_from_row(last),
+                recent_ts=deque((int(t) for t in recent), maxlen=n),
+                confidence=float(confidence),
+                gap=None if gap is None else _Open(report_from_row(gap[0]), float(gap[1])),
+            )
+        self._deadlines = DeadlineHeap()
+        self._deadlines.restore(data["deadlines"])
 
     # ------------------------------------------------------------------ internals
 

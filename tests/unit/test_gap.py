@@ -393,3 +393,23 @@ def test_lazy_deletion_keeps_the_heap_bounded_by_the_deadline_window() -> None:
     assert d.armed == 1
     # A deadline is 30 min out, so at most ~30 superseded entries are still waiting.
     assert d.heap_entries <= 32  # (well under the compaction floor: this is the lazy part)
+
+
+# ------------------------------------------------------------------ deferred deadlines (2.5)
+
+
+def test_deferred_vessel_keeps_its_deadline_and_others_fire_on_time() -> None:
+    d = GapDetector()
+    other = MMSI + 1
+    last = established(d)
+    established(d, mmsi=other)
+    deadline_ms = (last + GAP_S) * 1000
+
+    out = d.on_watermark(deadline_ms + 60_000, held_since={MMSI: deadline_ms - 1})
+
+    assert [o.last.mmsi for o in out if isinstance(o, GapOpened)] == [other]
+    assert d.stats.deferred == 1
+    later = d.on_watermark(deadline_ms + 120_000)  # the hold resolved without a fix
+    assert [(o.last.mmsi, o.deadline_ms) for o in later if isinstance(o, GapOpened)] == [
+        (MMSI, deadline_ms)  # the original deadline, not the time it finally fired
+    ]

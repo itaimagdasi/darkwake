@@ -66,6 +66,18 @@ class ShardConsumer:
         self._block_ms = block_ms
         self._draining_pending = True
 
+    @property
+    def client(self) -> aioredis.Redis:
+        return self._client
+
+    @property
+    def streams(self) -> list[str]:
+        return list(self._streams)
+
+    @property
+    def group(self) -> str:
+        return self._group
+
     async def ensure_groups(self) -> None:
         """Create the group on every stream, reading from the very beginning (ID 0).
 

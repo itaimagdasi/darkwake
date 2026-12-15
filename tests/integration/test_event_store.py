@@ -7,7 +7,7 @@ import redis.asyncio as aioredis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from darkwake.db.events import close_event, insert_events
+from darkwake.db.events import close_event, insert_events, write_events
 from darkwake.domain.events import (
     AnomalyEvent,
     AnomalyStatus,
@@ -113,16 +113,78 @@ async def test_conflicting_redelivery_does_not_overwrite(engine: AsyncEngine) ->
     assert score == pytest.approx(0.7)
 
 
+def gap_closed(end: int, start: int = T, km: float = 37.0) -> AnomalyEvent:
+    """The CLOSE half of :func:`gap`: same key, the end's geometry and measurements."""
+    duration_min = (end - start) / 60_000
+    return replace(
+        gap(start),
+        status=AnomalyStatus.CLOSED,
+        end_ts_ms=end,
+        score=0.9,
+        geom_wkt=line_wkt(10.0, 57.0, 10.5, 57.25),
+        lat=57.25,
+        lon=10.5,
+        details={
+            "duration_min": duration_min,
+            "displacement_km": km,
+            "implied_kn": km / 1.852 / (duration_min / 60),
+        },
+    )
+
+
 async def test_open_then_close_is_idempotent(engine: AsyncEngine) -> None:
     event = gap()
     async with engine.begin() as conn:
         await insert_events(conn, [event])
-        assert await close_event(conn, event.key, T + 3_600_000) is True
-        assert await close_event(conn, event.key, T + 9_999_999) is False  # redelivered CLOSE
-        assert await close_event(conn, "DARK_GAP:219000009:1", T) is False  # unknown key
+        assert await close_event(conn, gap_closed(T + 3_600_000)) is True
+        assert await close_event(conn, gap_closed(T + 9_999_999)) is False  # redelivered CLOSE
+        assert await close_event(conn, gap_closed(T + 1, start=T - 1)) is False  # unknown key
         row = (await conn.execute(text("SELECT status::text, end_ts FROM anomaly_events"))).one()
     assert row.status == "CLOSED"
     assert int(row.end_ts.timestamp() * 1000) == T + 3_600_000  # the first close won
+
+
+async def test_close_persists_the_gap_line_and_measurements(engine: AsyncEngine) -> None:
+    """Carry-over from 2.4: the CLOSE row holds what only the reappearance can tell."""
+    opened = replace(gap(), details={"deadline_ms": T + 1_800_000, "displacement_km": None})
+    closed = gap_closed(T + 3_600_000)
+    async with engine.begin() as conn:
+        await insert_events(conn, [opened])
+        await close_event(conn, closed)
+        row = (
+            await conn.execute(
+                text("SELECT ST_AsText(geom::geometry) AS wkt, score, details FROM anomaly_events")
+            )
+        ).one()
+    assert row.wkt == "LINESTRING(10 57,10.5 57.25)"  # from last-seen to reappearance
+    assert row.score == pytest.approx(0.9)
+    assert row.details["duration_min"] == pytest.approx(60.0)
+    assert row.details["displacement_km"] == pytest.approx(37.0)  # CLOSE overrides OPEN's key
+    assert row.details["implied_kn"] == pytest.approx(37.0 / 1.852)
+    assert row.details["deadline_ms"] == T + 1_800_000  # OPEN-only evidence is kept
+
+
+async def test_close_refuses_an_event_that_is_not_closed(engine: AsyncEngine) -> None:
+    async with engine.begin() as conn:
+        with pytest.raises(ValueError, match="not a CLOSED event"):
+            await close_event(conn, gap())
+
+
+async def test_write_events_applies_open_close_and_instant_in_order(engine: AsyncEngine) -> None:
+    events = [gap(), teleport(M2), gap_closed(T + 3_600_000)]
+    async with engine.begin() as conn:
+        first = await write_events(conn, events)
+    async with engine.begin() as conn:  # the redelivered batch
+        again = await write_events(conn, events)
+    assert (first.inserted, first.closed, first.noop) == (2, 1, 0)
+    assert (again.inserted, again.closed, again.noop) == (0, 0, 3)
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text("SELECT type::text, status::text FROM anomaly_events ORDER BY type")
+            )
+        ).all()
+    assert [tuple(r) for r in rows] == [("DARK_GAP", "CLOSED"), ("TELEPORT", "CLOSED")]
 
 
 async def test_reinserting_an_open_event_after_close_does_not_reopen(
@@ -131,7 +193,7 @@ async def test_reinserting_an_open_event_after_close_does_not_reopen(
     event = gap()
     async with engine.begin() as conn:
         await insert_events(conn, [event])
-        await close_event(conn, event.key, T + 1000)
+        await close_event(conn, gap_closed(T + 1000))
         await insert_events(conn, [event])  # replay of the OPEN after the CLOSE
         status = await conn.scalar(text("SELECT status::text FROM anomaly_events"))
     assert status == "CLOSED"

@@ -26,10 +26,10 @@ Pure: no I/O, no clock.
 
 import heapq
 from dataclasses import dataclass
-from itertools import count
 
 from darkwake.domain.models import PositionReport
 from darkwake.tracking.dedupe import fingerprint
+from darkwake.tracking.snapshot import Snapshot, report_from_row, report_row
 
 
 @dataclass(slots=True)
@@ -48,7 +48,9 @@ class ReorderBuffer:
     def __init__(self) -> None:
         self._heap: list[_Slot] = []
         self._held: dict[tuple[int, int], _Slot] = {}  # (mmsi, ts) -> its slot in the heap
-        self._seq = count()  # last tie-break; (ts, mmsi) is already unique among held fixes
+        # Last tie-break; (ts, mmsi) is already unique among held fixes. A plain int (not
+        # itertools.count) so a checkpoint can record it without consuming a value.
+        self._next_seq = 0
         self._last_released: dict[int, int] = {}  # mmsi -> ts_ms of its newest released fix
 
     def __len__(self) -> int:
@@ -66,7 +68,8 @@ class ReorderBuffer:
 
     def add(self, report: PositionReport) -> None:
         """Buffer a fix. The caller checked :meth:`holds`: one fix per (mmsi, ts)."""
-        slot = _Slot(report.ts_ms, report.mmsi, next(self._seq), report)
+        slot = _Slot(report.ts_ms, report.mmsi, self._next_seq, report)
+        self._next_seq += 1
         self._held[(report.mmsi, report.ts_ms)] = slot
         heapq.heappush(self._heap, slot)
 
@@ -100,3 +103,26 @@ class ReorderBuffer:
         del self._held[(slot.mmsi, slot.ts)]
         self._last_released[slot.mmsi] = slot.ts
         return slot.report
+
+    # ------------------------------------------------------------------ checkpoint (§5.2)
+
+    def snapshot(self) -> Snapshot:
+        return {
+            # Heap order is a total order on (ts, mmsi, seq), so the list order is irrelevant:
+            # heapify on restore pops exactly the same sequence.
+            "held": [[s.seq, *report_row(s.report)] for s in self._heap],
+            "next_seq": self._next_seq,
+            "last_released": [[m, ts] for m, ts in self._last_released.items()],
+        }
+
+    def restore(self, data: Snapshot) -> None:
+        self._heap = []
+        self._held = {}
+        for seq, *row in data["held"]:
+            report = report_from_row(row)
+            slot = _Slot(report.ts_ms, report.mmsi, int(seq), report)
+            self._heap.append(slot)
+            self._held[(report.mmsi, report.ts_ms)] = slot
+        heapq.heapify(self._heap)
+        self._next_seq = int(data["next_seq"])
+        self._last_released = {int(m): int(ts) for m, ts in data["last_released"]}

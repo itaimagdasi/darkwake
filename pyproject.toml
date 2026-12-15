@@ -67,6 +67,8 @@ plugins = ["pydantic.mypy"]
 [tool.pytest.ini_options]
 # Plain `pytest` runs the fast unit suite only; integration needs `docker compose up`.
 testpaths = ["tests/unit"]
+# Shared, non-fixture test helpers (tests/scenario.py) import by plain module name.
+pythonpath = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = ["integration: needs the docker compose services (postgres, redis) running"]

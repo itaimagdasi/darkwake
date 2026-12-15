@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from darkwake.domain.models import PositionReport
 from darkwake.tracking.dedupe import Deduper, DedupeResult
 from darkwake.tracking.reorder import ReorderBuffer
+from darkwake.tracking.snapshot import Snapshot
 from darkwake.tracking.watermark import Watermark
 
 
@@ -109,6 +110,21 @@ class ShardPipeline:
         released = self._reorder.drain()
         self.stats.released += len(released)
         return [Released(r) for r in released]
+
+    # ------------------------------------------------------------------ checkpoint (§5.2)
+
+    def snapshot(self) -> Snapshot:
+        """Dedupe memory, held fixes and ``W``. Stats are metrics, not state: not saved."""
+        return {
+            "max_ts": self._watermark.snapshot(),
+            "dedupe": self._dedupe.snapshot(),
+            "reorder": self._reorder.snapshot(),
+        }
+
+    def restore(self, data: Snapshot) -> None:
+        self._watermark.restore(data["max_ts"])
+        self._dedupe.restore(data["dedupe"])
+        self._reorder.restore(data["reorder"])
 
     def _release(self) -> list[Output]:
         # Even when W did not move: a fix that arrived behind W (but not late for its own

@@ -30,6 +30,8 @@ replay (P3). Pure: no I/O, no clock.
 import heapq
 from typing import Final
 
+from darkwake.tracking.snapshot import Snapshot
+
 _COMPACT_RATIO: Final = 4  # rebuild when entries > ratio * live ...
 _COMPACT_FLOOR: Final = 1024  # ... and there are at least this many (small heaps: don't bother)
 
@@ -88,3 +90,21 @@ class DeadlineHeap:
             del self._live[key]
             due.append((deadline, key))
         return due
+
+    # ------------------------------------------------------------------ checkpoint (§5.2)
+
+    def snapshot(self) -> Snapshot:
+        """Live deadlines only: stale entries are dropped, i.e. the restore is compacted.
+
+        Safe for the same reason compaction is: ``pop_due`` output depends only on the live
+        entries, never on the stale ones that would have been skipped.
+        """
+        return {
+            "version": self._version,
+            "live": [[k, v, d] for k, (v, d) in self._live.items()],
+        }
+
+    def restore(self, data: Snapshot) -> None:
+        self._version = int(data["version"])
+        self._live = {int(k): (int(v), int(d)) for k, v, d in data["live"]}
+        self._compact()

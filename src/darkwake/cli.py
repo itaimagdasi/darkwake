@@ -17,8 +17,9 @@ from darkwake.ingest.replay_clock import ReplayClock
 from darkwake.ingest.runner import run_ingest
 from darkwake.ingest.watermarks import WatermarkEmitter
 from darkwake.observability.logging import configure_logging
-from darkwake.services.tracker import run_tracker
+from darkwake.services.tracker import processor_config, run_tracker
 from darkwake.stream.consumer import ShardConsumer
+from darkwake.stream.events import EventPublisher
 from darkwake.stream.producer import ShardedProducer
 from darkwake.stream.sharding import raw_stream
 
@@ -81,16 +82,25 @@ async def track(until_idle: bool) -> int:
     )
     started = time.perf_counter()
     try:
-        stats = await run_tracker(consumer, engine, stop_when_idle=until_idle)
+        stats = await run_tracker(
+            consumer,
+            engine,
+            processor_config(settings),
+            publisher=EventPublisher(client),
+            stop_when_idle=until_idle,
+        )
     finally:
         await engine.dispose()
         await client.aclose()
     elapsed = time.perf_counter() - started
+    events = ", ".join(f"{k}={n}" for k, n in sorted(stats.events_by_type.items()))
     print(
         f"tracked {stats.entries:,} entries in {stats.batches:,} batches in {elapsed:.1f}s "
         f"({stats.entries / elapsed if elapsed else 0:,.0f} entries/s); "
         f"rows sent {stats.rows_sent:,}, dead-lettered {stats.deadlettered}, "
-        f"missing {stats.missing}"
+        f"missing {stats.missing}, skipped {stats.skipped}; "
+        f"events: {events or 'none'}; restored {stats.restored} shards, "
+        f"{stats.checkpoints:,} checkpoints ({stats.checkpoint_bytes / 1e6:,.1f} MB)"
     )
     return 0
 
@@ -104,7 +114,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--speed", type=parse_speed, default=100.0, help="replay speed multiplier, or 'max'"
     )
     trk = sub.add_parser("track", help="consume the shard streams into PostGIS")
-    trk.add_argument("--until-idle", action="store_true", help="exit when the streams are drained")
+    trk.add_argument(
+        "--until-idle",
+        action="store_true",
+        help="treat the input as finite: when the streams are drained, flush buffers and exit",
+    )
     sub.add_parser("api", help="serve the HTTP API")
     args = parser.parse_args(argv)
     if args.command == "api":
