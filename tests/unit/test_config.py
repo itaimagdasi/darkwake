@@ -13,12 +13,12 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
 
 
-def test_defaults_point_at_local_compose_services() -> None:
+def test_defaults_point_at_ipv4_loopback_compose_services() -> None:
     settings = Settings(_env_file=None)
 
     assert settings.database_url.scheme == "postgresql+asyncpg"
-    assert settings.database_url.hosts()[0]["host"] == "localhost"
-    assert str(settings.redis_url) == "redis://localhost:6379/0"
+    assert settings.database_url.hosts()[0]["host"] == "127.0.0.1"
+    assert str(settings.redis_url) == "redis://127.0.0.1:6379/0"
 
 
 def test_environment_overrides_defaults(monkeypatch: pytest.MonkeyPatch) -> None:

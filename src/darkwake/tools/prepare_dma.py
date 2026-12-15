@@ -21,16 +21,16 @@ from __future__ import annotations
 import argparse
 import csv
 import gzip
-import io
 import sys
 import urllib.request
-import zipfile
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import IO
+
+from darkwake.ingest.files import open_csv
 
 BASE_URL = "http://aisdata.ais.dk.s3.eu-central-1.amazonaws.com"
 TIMESTAMP_COL, MMSI_COL, LAT_COL, LON_COL = 0, 2, 3, 4
@@ -113,20 +113,6 @@ def slice_rows(rows: Iterator[list[str]], spec: SliceSpec) -> Iterator[list[str]
             return  # sorted input: nothing later can match
         if keep(row, spec):
             yield row
-
-
-@contextmanager
-def open_csv(path: Path) -> Iterator[IO[str]]:
-    """Open a DMA ``.zip`` (first member), ``.csv.gz`` or ``.csv`` as text."""
-    if path.suffix == ".zip":
-        with zipfile.ZipFile(path) as zf, zf.open(zf.infolist()[0]) as raw:
-            yield io.TextIOWrapper(raw, encoding="utf-8", newline="")
-    elif path.suffix == ".gz":
-        with gzip.open(path, "rt", encoding="utf-8", newline="") as fh:
-            yield fh
-    else:
-        with path.open(encoding="utf-8", newline="") as fh:
-            yield fh
 
 
 @contextmanager
