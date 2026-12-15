@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     allowed_lateness_ms: int = Field(default=60_000, ge=0)
     # Per vessel: how many recent fixes to remember for duplicate detection.
     dedupe_window: int = Field(default=32, ge=1)
+    # D5 (DESIGN §5.1): `positions` keeps the first accepted fix of each vessel per bucket of
+    # event time, plus every fix an event refers to. Detection always sees every fix.
+    sample_bucket_ms: int = Field(default=10_000, ge=1)
 
     # Spoof detector (DESIGN §6.1). Speeds in knots; a jump needs both distance and speed.
     spoof_min_jump_km: float = Field(default=1.0, ge=0)

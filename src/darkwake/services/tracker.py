@@ -36,7 +36,7 @@ from darkwake.db.events import write_events
 from darkwake.db.positions import insert_positions
 from darkwake.detectors.gap import BBox, GapConfig
 from darkwake.detectors.spoof import SpoofConfig
-from darkwake.domain.models import PositionReport
+from darkwake.domain.models import StoredFix
 from darkwake.observability.logging import get_logger
 from darkwake.stream.checkpoint import Checkpoint, CheckpointStore, parse_entry_id
 from darkwake.stream.codec import PAYLOAD_FIELD, Watermark, decode_message
@@ -45,7 +45,7 @@ from darkwake.stream.events import EventPublisher
 from darkwake.stream.sharding import stream_shard
 from darkwake.tracking.processor import Effects, ProcessorConfig, ShardProcessor
 
-type PositionSink = Callable[[AsyncConnection, Sequence[PositionReport]], Awaitable[int]]
+type PositionSink = Callable[[AsyncConnection, Sequence[StoredFix]], Awaitable[int]]
 type ProcessorFactory = Callable[[], ShardProcessor]
 
 PAYLOAD_KEY = PAYLOAD_FIELD.encode()
@@ -58,6 +58,7 @@ def processor_config(settings: Settings) -> ProcessorConfig:
     return ProcessorConfig(
         allowed_lateness_ms=settings.allowed_lateness_ms,
         dedupe_window=settings.dedupe_window,
+        sample_bucket_ms=settings.sample_bucket_ms,
         spoof=SpoofConfig(
             min_jump_km=settings.spoof_min_jump_km,
             vmax_kn=settings.spoof_vmax_kn,

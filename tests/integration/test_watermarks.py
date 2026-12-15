@@ -26,7 +26,7 @@ FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "mini.csv"
 K = 8
 STREAMS = [raw_stream(k) for k in range(K)]
 ACCEPTED = 3790
-EXPECTED_ROWS = 2022
+EXPECTED_ROWS = 499
 # Heartbeats are event-driven: one per event-second that contains an accepted fix. The fixture
 # spans 1,199 s, of which 1,160 have traffic (measured; the unit test derives it independently).
 SECOND_BUCKETS = 1160

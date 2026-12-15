@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from darkwake.db.positions import insert_positions
-from darkwake.domain.models import PositionReport
+from darkwake.domain.models import StoredFix
 from darkwake.ingest.replay_clock import ReplayClock
 from darkwake.ingest.runner import run_ingest
 from darkwake.observability.logging import configure_logging
@@ -31,9 +31,12 @@ FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "mini.csv"
 K = 8
 STREAMS = [raw_stream(k) for k in range(K)]
 ACCEPTED = 3790
-# Distinct (mmsi, ts) among accepted rows, counted with plain `csv` (not our parser):
-# DMA's exact duplicates and same-second repeats collapse onto the primary key.
-EXPECTED_ROWS = 2022
+# Counted with plain `csv` (not our parser) among accepted rows. DMA's exact duplicates and
+# same-second repeats collapse onto the primary key: 2,022 distinct fixes. D5 stores the
+# first of each vessel's 10 s event-time bucket: 499 distinct (mmsi, bucket). The fixture has
+# no event, glitch or late fix, so there are no other rows.
+DISTINCT_FIXES = 2022
+EXPECTED_ROWS = 499
 
 
 def ingest_fixture(client: redis.Redis, times: int = 1) -> None:
@@ -87,7 +90,15 @@ async def test_every_message_delivered_twice_changes_nothing(
     stats = await track(redis_async, engine)
 
     assert stats.entries == 2 * ACCEPTED
-    assert await row_count(engine) == EXPECTED_ROWS
+    # What the first pass stored is unchanged. The second pass is older than the watermark,
+    # and dedupe's memory is bounded, so its repeats come back as LATE: stored as evidence
+    # of disorder (D5 rule 4), and the only new rows. Only LATE rows may appear.
+    async with engine.connect() as conn:
+        result = await conn.execute(text("SELECT kind::text, count(*) FROM positions GROUP BY 1"))
+        by_kind: dict[str, int] = {str(k): int(n) for k, n in result.all()}
+    assert by_kind.pop("SAMPLED") == EXPECTED_ROWS
+    assert set(by_kind) <= {"LATE"}
+    assert by_kind.get("LATE", 0) <= DISTINCT_FIXES - EXPECTED_ROWS
 
 
 async def test_reprocessing_the_whole_stream_changes_nothing(
@@ -111,7 +122,7 @@ class CrashAfter:
     def __init__(self, ok_batches: int) -> None:
         self.ok_batches = ok_batches
 
-    async def __call__(self, conn: AsyncConnection, reports: Sequence[PositionReport]) -> int:
+    async def __call__(self, conn: AsyncConnection, reports: Sequence[StoredFix]) -> int:
         if self.ok_batches == 0:
             raise ConnectionError("simulated crash before commit")
         self.ok_batches -= 1

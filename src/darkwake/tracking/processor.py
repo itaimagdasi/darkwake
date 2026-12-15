@@ -23,10 +23,17 @@ the 6 h replay that gave the same events but stalled a shard's gap clock by up t
 behind one silent vessel (head-of-line blocking): 4 of 81 gap alerts came late, the worst
 by 28 min. Per vessel, none is delayed.
 
-What is stored (Phase 2; the D5 sampling policy and ``kind`` column come later): every
-accepted fix, and every late fix (evidence of disorder). Glitches and fixes left
-unresolved at the end of input are *not* stored: without a ``kind`` column they would read
-as track points. They are counted.
+What is stored (D5, DESIGN §5.1) is decided after the detectors, and each row says why (``kind``):
+
+- ``SAMPLED``: the first accepted fix of each vessel's 10 s event-time bucket;
+- ``ANCHOR``: every fix an event refers to, whatever its bucket: Gap's last-seen and
+  reappearance fixes, Spoof's p1, p2 and p3 of a TELEPORT;
+- ``LATE``: a fix that arrived behind a newer one of its vessel (never shown to a detector);
+- ``GLITCH``: a rejected single-point outlier, kept as evidence and kept out of the track.
+
+Fixes left unresolved at the end of input are counted, not stored: they were never decided.
+The sampler's per-vessel state is checkpointed with the rest, so the stored rows do not
+depend on where the process was restarted.
 
 Pure: no I/O, no clock.
 """
@@ -54,8 +61,9 @@ from darkwake.detectors.spoof import (
 )
 from darkwake.detectors.spoof_events import teleport_event
 from darkwake.domain.events import AnomalyEvent
-from darkwake.domain.models import PositionReport
+from darkwake.domain.models import PositionKind, PositionReport, StoredFix
 from darkwake.tracking.pipeline import Late, Output, ShardPipeline
+from darkwake.tracking.sampler import DEFAULT_BUCKET_MS, TrackSampler
 from darkwake.tracking.snapshot import SNAPSHOT_VERSION, Snapshot, SnapshotVersionError
 
 
@@ -63,7 +71,7 @@ from darkwake.tracking.snapshot import SNAPSHOT_VERSION, Snapshot, SnapshotVersi
 class Effects:
     """What a run of messages asks the shell to do, in order. Appended to, then taken."""
 
-    positions: list[PositionReport] = field(default_factory=list)
+    positions: list[StoredFix] = field(default_factory=list)
     events: list[AnomalyEvent] = field(default_factory=list)
 
     def __bool__(self) -> bool:
@@ -72,8 +80,12 @@ class Effects:
 
 @dataclass
 class ProcessorStats:
-    glitches_dropped: int = 0
+    accepted: int = 0  # fixes the detectors accepted: what Phase 1 stored, all of them
+    glitches: int = 0
     unresolved_dropped: int = 0
+    # Fixes the policy asked to store, by reason. Counts requests: a fix that is both sampled
+    # and an anchor is asked for twice and stored once (``ON CONFLICT DO NOTHING``).
+    stored: dict[PositionKind, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +94,7 @@ class ProcessorConfig:
     dedupe_window: int = 32
     spoof: SpoofConfig = field(default_factory=SpoofConfig)
     gap: GapConfig = field(default_factory=GapConfig)
+    sample_bucket_ms: int = DEFAULT_BUCKET_MS  # D5: one stored fix per vessel per bucket
 
 
 class ShardProcessor:
@@ -90,6 +103,7 @@ class ShardProcessor:
         self.pipeline = ShardPipeline(config.allowed_lateness_ms, config.dedupe_window)
         self.spoof = SpoofDetector(config.spoof)
         self.gap = GapDetector(config.gap, coverage)
+        self.sampler = TrackSampler(config.sample_bucket_ms)
         self.stats = ProcessorStats()
 
     @property
@@ -126,6 +140,7 @@ class ShardProcessor:
             "pipeline": self.pipeline.snapshot(),
             "spoof": self.spoof.snapshot(),
             "gap": self.gap.snapshot(),
+            "sampler": self.sampler.snapshot(),
         }
 
     def restore(self, data: Snapshot) -> None:
@@ -134,6 +149,7 @@ class ShardProcessor:
         self.pipeline.restore(data["pipeline"])
         self.spoof.restore(data["spoof"])
         self.gap.restore(data["gap"])
+        self.sampler.restore(data["sampler"])
 
     # ------------------------------------------------------------------ internals
 
@@ -142,7 +158,7 @@ class ShardProcessor:
         # them (``_tick``), so a fix past its own deadline self-opens, then closes.
         for o in outputs:
             if isinstance(o, Late):
-                out.positions.append(o.report)
+                self._store(o.report, PositionKind.LATE, out)
                 continue
             for s in self.spoof.on_fix(o.report):
                 self._spoof_output(s, out)
@@ -150,13 +166,21 @@ class ShardProcessor:
     def _spoof_output(self, s: SpoofOutput, out: Effects) -> None:
         match s:
             case Accepted(report=r):
-                out.positions.append(r)
+                self.stats.accepted += 1
+                # Anchors first: a fix an event points at is labelled as such, and the first
+                # reason wins when the row is written (``ON CONFLICT DO NOTHING``).
                 for g in self.gap.on_fix(r):
-                    out.events.append(self._gap_event(g))
+                    self._gap_output(g, out)
+                if self.sampler.admit(r):
+                    self._store(r, PositionKind.SAMPLED, out)
             case Teleport():
                 out.events.append(teleport_event(s, self.config.spoof))
-            case Glitch():
-                self.stats.glitches_dropped += 1
+                for p in (s.from_fix, s.to_fix, s.confirm_fix):  # p1, p2, p3
+                    if p is not None:
+                        self._store(p, PositionKind.ANCHOR, out)
+            case Glitch(report=r):
+                self.stats.glitches += 1
+                self._store(r, PositionKind.GLITCH, out)
             case Unresolved():
                 self.stats.unresolved_dropped += 1
 
@@ -165,10 +189,20 @@ class ShardProcessor:
         if w is None:
             return
         for g in self.gap.on_watermark(w, self.gap_deferred()):
-            out.events.append(self._gap_event(g))
+            self._gap_output(g, out)
 
-    def _gap_event(self, g: GapOutput) -> AnomalyEvent:
+    def _gap_output(self, g: GapOutput, out: Effects) -> None:
+        # The event and the fixes it points at go out together (D5 rule 3): a DARK_GAP is
+        # drawn from its last-seen fix to its reappearance fix, sampled or not.
         if isinstance(g, GapOpened):
-            return gap_open_event(g, self.config.gap)
+            out.events.append(gap_open_event(g, self.config.gap))
+            self._store(g.last, PositionKind.ANCHOR, out)
+            return
         assert isinstance(g, GapClosed)
-        return gap_close_event(g, self.config.gap)
+        out.events.append(gap_close_event(g, self.config.gap))
+        self._store(g.from_fix, PositionKind.ANCHOR, out)
+        self._store(g.to_fix, PositionKind.ANCHOR, out)
+
+    def _store(self, report: PositionReport, kind: PositionKind, out: Effects) -> None:
+        out.positions.append(StoredFix(report, kind))
+        self.stats.stored[kind] = self.stats.stored.get(kind, 0) + 1

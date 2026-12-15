@@ -23,7 +23,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from darkwake.db.positions import insert_positions
-from darkwake.domain.models import PositionReport
+from darkwake.domain.models import StoredFix
 from darkwake.services.tracker import PositionSink, Tracker, TrackerStats
 from darkwake.stream.checkpoint import (
     Checkpoint,
@@ -45,7 +45,9 @@ pytestmark = pytest.mark.integration
 
 K = 8
 STREAMS = [raw_stream(k) for k in range(K)]
-CFG = ProcessorConfig()
+# 60 s buckets over the scenario's 20 s step: two fixes in three are not stored, so a restart
+# that forgot the sampler's state would store different rows (D5, slice 2.6).
+CFG = ProcessorConfig(sample_bucket_ms=60_000)
 READ_COUNT = 40  # per stream per read: small, so the input spans many batches
 
 
@@ -92,7 +94,7 @@ class CrashingSink:
     def __init__(self, ok: int) -> None:
         self.ok = ok
 
-    async def __call__(self, conn: AsyncConnection, reports: Sequence[PositionReport]) -> int:
+    async def __call__(self, conn: AsyncConnection, reports: Sequence[StoredFix]) -> int:
         if self.ok == 0:
             raise ConnectionError("killed before commit")
         self.ok -= 1
@@ -136,7 +138,7 @@ async def db_state(
             await conn.execute(
                 text(
                     "SELECT mmsi, ts, ST_AsText(geom::geometry), sog_kn, cog_deg,"
-                    " heading_deg, nav_status FROM positions ORDER BY mmsi, ts"
+                    " heading_deg, nav_status, kind::text FROM positions ORDER BY mmsi, ts"
                 )
             )
         ).all()
@@ -293,3 +295,41 @@ async def test_rewound_group_skips_what_the_checkpoint_already_contains(
     assert again.skipped == again.entries == total  # acked, not applied a second time
     assert again.events == 0
     assert await db_state(engine) == before
+
+
+async def test_every_events_anchor_fixes_are_stored_though_most_fixes_are_not(
+    redis_sync: redis.Redis, redis_async: aioredis.Redis, engine: AsyncEngine
+) -> None:
+    """Slice 2.6 "done when": e2e, every event's anchors exist in ``positions`` (D5 rule 3)."""
+    total = await asyncio.to_thread(produce, redis_sync, scenario())
+    await track(redis_async, engine)
+
+    async with engine.connect() as conn:
+        stored = int(await conn.scalar(text("SELECT count(*) FROM positions")) or 0)
+        accepted_upper_bound = total  # every entry is at most one fix
+        missing = (
+            await conn.execute(
+                text(
+                    """
+                    SELECT e.event_key, a.label, a.ts
+                      FROM anomaly_events e
+                      CROSS JOIN LATERAL (VALUES
+                          ('start', e.start_ts),
+                          ('end', e.end_ts),
+                          ('p1', CASE WHEN e.type = 'TELEPORT'
+                                 THEN to_timestamp((e.details->>'from_ts_ms')::bigint / 1000.0)
+                                 END)
+                      ) AS a(label, ts)
+                     WHERE a.ts IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM positions p
+                                        WHERE p.mmsi = e.mmsi AND p.ts = a.ts)
+                    """
+                )
+            )
+        ).all()
+        result = await conn.execute(text("SELECT kind::text, count(*) FROM positions GROUP BY 1"))
+        kinds: dict[str, int] = {str(k): int(n) for k, n in result.all()}
+    assert missing == []
+    assert 0 < stored < accepted_upper_bound / 2  # sampled for real: most fixes are not stored
+    assert kinds.get("ANCHOR", 0) > 0
+    assert kinds.get("GLITCH") == 1  # the scenario's one rejected outlier, kept as evidence

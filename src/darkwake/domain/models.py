@@ -4,6 +4,7 @@ Every source adapter (DMA CSV now, aisstream.io later) converts its own format i
 types. Detectors only ever see these, so they never learn source-specific quirks.
 """
 
+from dataclasses import dataclass
 from enum import IntEnum, StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -90,3 +91,20 @@ class PositionReport(BaseModel):
     nav_status: NavStatus = NavStatus.NOT_DEFINED
     ship_category: ShipCategory = ShipCategory.UNDEFINED
     source: str = Field(min_length=1)
+
+
+class PositionKind(StrEnum):
+    """Why a fix was stored (D5, DESIGN §5.1). Mirrors the ``position_kind`` Postgres enum."""
+
+    SAMPLED = "SAMPLED"  # first accepted fix of its 10 s event-time bucket
+    ANCHOR = "ANCHOR"  # a fix an anomaly event refers to, stored whatever its bucket
+    LATE = "LATE"  # arrived behind a newer fix of its vessel: evidence of disorder, not track
+    GLITCH = "GLITCH"  # single-point outlier the spoof detector rejected: evidence, not track
+
+
+@dataclass(frozen=True, slots=True)
+class StoredFix:
+    """A fix the persistence policy decided to write, and the reason."""
+
+    report: PositionReport
+    kind: PositionKind

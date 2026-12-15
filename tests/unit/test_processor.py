@@ -15,7 +15,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from darkwake.domain.events import AnomalyEvent
-from darkwake.domain.models import NavStatus, PositionReport
+from darkwake.domain.models import NavStatus, PositionKind, PositionReport
 from darkwake.tracking.processor import Effects, ProcessorConfig, ShardProcessor
 from darkwake.tracking.snapshot import SnapshotVersionError
 from scenario import DARK, DARK_FOREVER, GLITCHY, HELD, JUMPER, T0, Message, scenario
@@ -46,9 +46,9 @@ def run(messages: list[Message], p: ShardProcessor | None = None) -> Effects:
     return out
 
 
-def through_json(p: ShardProcessor) -> ShardProcessor:
+def through_json(p: ShardProcessor, cfg: ProcessorConfig = CFG) -> ShardProcessor:
     """What a checkpoint does: snapshot -> bytes -> a brand-new processor."""
-    fresh = ShardProcessor(CFG)
+    fresh = ShardProcessor(cfg)
     fresh.restore(orjson.loads(orjson.dumps(p.snapshot())))
     return fresh
 
@@ -92,25 +92,127 @@ def test_gap_close_measures_the_whole_silence() -> None:
     assert close.geom_wkt.startswith("LINESTRING(")
 
 
-def test_glitch_is_dropped_and_late_fixes_are_stored() -> None:
+# ------------------------------------------------------------------ D5 persistence policy (2.6)
+
+# Wider than the scenario's 20 s step, so the sampler really drops two fixes in three.
+SPARSE = ProcessorConfig(sample_bucket_ms=60_000)
+
+
+def kinds_of(out: Effects, mmsi: int) -> dict[int, PositionKind]:
+    """ts -> kind as the database would keep it: the first request for a (mmsi, ts) wins."""
+    kinds: dict[int, PositionKind] = {}
+    for f in out.positions:
+        if f.report.mmsi == mmsi:
+            kinds.setdefault(f.report.ts_ms, f.kind)
+    return kinds
+
+
+def stored_rows(out: Effects) -> dict[tuple[int, int], PositionKind]:
+    rows: dict[tuple[int, int], PositionKind] = {}
+    for f in out.positions:
+        rows.setdefault((f.report.mmsi, f.report.ts_ms), f.kind)
+    return rows
+
+
+def test_glitch_is_stored_as_evidence_and_never_as_a_sample() -> None:
     p = ShardProcessor(CFG)
     out = Effects()
     feed(p, messages(), out)
     p.drain(out)
-    assert p.stats.glitches_dropped == 1
+    assert p.stats.glitches == 1
     glitch_ts = T0 + 40 * 60_000
-    stored = {(r.mmsi, r.ts_ms) for r in out.positions}
-    assert (GLITCHY, glitch_ts) not in stored
-    assert (GLITCHY, glitch_ts - 20_000) in stored
+    kinds = kinds_of(out, GLITCHY)
+    assert kinds[glitch_ts] is PositionKind.GLITCH
+    assert kinds[glitch_ts - 20_000] is PositionKind.SAMPLED  # its neighbours are track
+    assert sum(k is PositionKind.GLITCH for k in kinds.values()) == 1
 
 
-def test_every_event_anchor_fix_is_among_the_stored_positions() -> None:
-    out = uninterrupted()
-    stored = {(r.mmsi, r.ts_ms) for r in out.positions}
+def test_a_late_fix_is_stored_as_late_whatever_its_bucket() -> None:
+    p = ShardProcessor(ProcessorConfig(allowed_lateness_ms=0))
+    out = Effects()
+    for t in (100, 200):  # W = 200 s: both released, bucket of 200 s taken
+        p.on_position(_fix(t), out)
+    p.on_position(_fix(150), out)  # behind a released fix of its own vessel
+    p.on_position(_fix(205), out)  # same 10 s bucket as 200 s: not sampled
+    assert {f.report.ts_ms: f.kind for f in out.positions} == {
+        100_000: PositionKind.SAMPLED,
+        200_000: PositionKind.SAMPLED,
+        150_000: PositionKind.LATE,
+    }
+
+
+def test_sampling_keeps_the_first_fix_of_each_bucket_and_detection_sees_them_all() -> None:
+    p = ShardProcessor(ProcessorConfig(allowed_lateness_ms=0))
+    out = Effects()
+    for t in range(0, 120, 3):  # 40 fixes, every 3 s: 4 per 10 s bucket (3-4, rounding)
+        p.on_position(_fix(t), out)
+    assert p.stats.accepted == 40  # the detectors saw every one
+    stored = sorted(f.report.ts_ms // 1000 for f in out.positions)
+    assert stored == [t for t in range(0, 120, 3) if t % 10 < 3]  # first of each 10 s bucket
+    assert {f.kind for f in out.positions} == {PositionKind.SAMPLED}
+
+
+def test_events_do_not_depend_on_the_sampling_rate() -> None:
+    """The sampler sits after the detectors: it cannot change what they decide (D5 rule 1)."""
+    events = {}
+    for bucket_ms in (1, 10_000, 600_000):
+        events[bucket_ms] = run(
+            messages(), ShardProcessor(ProcessorConfig(sample_bucket_ms=bucket_ms))
+        ).events
+    assert events[10_000] == events[1] == events[600_000]
+
+
+def test_stored_row_count_follows_the_bucket_width() -> None:
+    fine = stored_rows(run(messages(), ShardProcessor(ProcessorConfig(sample_bucket_ms=1))))
+    coarse = stored_rows(run(messages(), ShardProcessor(SPARSE)))
+    assert set(coarse) < set(fine)
+    assert len(coarse) < len(fine) / 2
+
+
+def test_every_event_anchor_fix_is_stored_even_when_sampling_would_drop_it() -> None:
+    """D5 rule 3, with a bucket (60 s) three times the reporting step so fixes really drop."""
+    out = run(messages(), ShardProcessor(SPARSE))
+    rows = stored_rows(out)
+    anchored = 0
     for e in out.events:
-        assert (e.mmsi, e.start_ts_ms) in stored, e.key
+        assert (e.mmsi, e.start_ts_ms) in rows, e.key
         if e.end_ts_ms is not None:
-            assert (e.mmsi, e.end_ts_ms) in stored, e.key
+            assert (e.mmsi, e.end_ts_ms) in rows, e.key
+        if e.type.value == "TELEPORT":
+            assert (e.mmsi, int(str(e.details["from_ts_ms"]))) in rows, e.key  # p1
+            anchored += 1
+    assert anchored == 2
+
+
+def test_a_teleport_stores_p1_p2_and_the_confirming_p3_but_not_what_follows() -> None:
+    p = ShardProcessor(ProcessorConfig(allowed_lateness_ms=0, sample_bucket_ms=3_600_000))
+    out = Effects()
+    for t, east in ((0, 0.0), (20, 100.0), (40, 100.0), (60, 100.0)):
+        p.on_position(_fix(t, east_km=east), out)
+    assert [e.type.value for e in out.events] == ["TELEPORT"]
+    assert kinds_of(out, A) == {
+        0: PositionKind.SAMPLED,  # p1: first of its (hour) bucket
+        20_000: PositionKind.ANCHOR,  # p2
+        40_000: PositionKind.ANCHOR,  # p3, the fix that confirmed it
+    }
+
+
+def test_a_gap_stores_its_last_seen_and_reappearance_fixes_as_anchors() -> None:
+    out = run(messages(), ShardProcessor(SPARSE))
+    [close] = [e for e in out.events if e.mmsi == DARK and e.end_ts_ms is not None]
+    kinds = kinds_of(out, DARK)
+    # 60 s buckets over 20 s steps: these two are not first-in-bucket, so only the anchor
+    # rule can have stored them.
+    assert close.start_ts_ms % 60_000 != 0
+    assert close.end_ts_ms is not None
+    assert kinds[close.start_ts_ms] is PositionKind.ANCHOR
+    assert kinds[close.end_ts_ms] is PositionKind.ANCHOR
+
+
+def test_last_seen_of_a_gap_that_never_closes_is_still_stored() -> None:
+    out = run(messages(), ShardProcessor(SPARSE))
+    [opened] = [e for e in out.events if e.mmsi == DARK_FOREVER]
+    assert (DARK_FOREVER, opened.start_ts_ms) in stored_rows(out)
 
 
 # ------------------------------------------------------------------ spoof-hold guard (carry-over)
@@ -198,16 +300,16 @@ def test_a_held_vessel_that_turns_out_silent_still_gets_its_gap() -> None:
 def test_restart_from_snapshot_at_any_points_changes_nothing(cuts: list[int]) -> None:
     msgs = messages()
     points = sorted(c % (len(msgs) + 1) for c in cuts)
-    p = ShardProcessor(CFG)
+    p = ShardProcessor(SPARSE)
     out = Effects()
     start = 0
     for point in points:
         feed(p, msgs[start:point], out)
-        p = through_json(p)  # the old one is gone, as after a crash
+        p = through_json(p, SPARSE)  # the old one is gone, as after a crash
         start = point
     feed(p, msgs[start:], out)
     p.drain(out)
-    expected = uninterrupted()
+    expected = run(msgs, ShardProcessor(SPARSE))  # sampler state must survive the restart
     assert out.events == expected.events
     assert out.positions == expected.positions
 

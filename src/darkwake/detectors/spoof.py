@@ -88,6 +88,7 @@ class Teleport:
     to_fix: PositionReport
     jump: Jump
     held_fixes: int  # how many fixes it took to confirm (1 with confirmation off)
+    confirm_fix: PositionReport | None = None  # p3, the fix that decided it (None: no lookahead)
 
     @property
     def score(self) -> float:
@@ -220,7 +221,7 @@ class SpoofDetector:
             first = self._jump(anchor, v.held[0])
             assert first is not None
             fixes = [*v.held, report]
-            teleport = Teleport(anchor, v.held[0], first, held_fixes=len(fixes))
+            teleport = Teleport(anchor, v.held[0], first, held_fixes=len(fixes), confirm_fix=report)
             v.held.clear()
             del self._holding[report.mmsi]
             v.last = report

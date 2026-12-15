@@ -20,7 +20,7 @@ from darkwake.api.readiness import (
 )
 from darkwake.config import Settings
 from darkwake.db.positions import insert_positions
-from darkwake.domain.models import PositionReport
+from darkwake.domain.models import PositionKind, PositionReport, StoredFix
 from darkwake.observability.logging import configure_logging
 from darkwake.stream.sharding import shard_for
 
@@ -35,9 +35,13 @@ def fix(mmsi: int, i: int, lon: float, lat: float) -> PositionReport:
     return PositionReport(mmsi=mmsi, ts_ms=T0 + i * 10_000, lat=lat, lon=lon, source="test")
 
 
-async def seed(engine: AsyncEngine, reports: Sequence[PositionReport]) -> None:
+async def seed(
+    engine: AsyncEngine,
+    reports: Sequence[PositionReport],
+    kind: PositionKind = PositionKind.SAMPLED,
+) -> None:
     async with engine.begin() as conn:
-        await insert_positions(conn, reports)
+        await insert_positions(conn, [StoredFix(r, kind) for r in reports])
 
 
 @pytest.fixture
@@ -136,6 +140,14 @@ async def test_window_accepts_non_utc_offsets(engine: AsyncEngine, client: Async
         f"/vessels/{MMSI}/track", params={"from": "2026-01-01T02:00:10+02:00"}
     )
     assert response.json()["properties"]["points"] == 1
+
+
+async def test_glitch_rows_are_evidence_not_track(engine: AsyncEngine, client: AsyncClient) -> None:
+    await seed(engine, [fix(MMSI, 0, 10.0, 57.0), fix(MMSI, 2, 10.2, 57.0)])
+    await seed(engine, [fix(MMSI, 1, 30.0, 57.0)], PositionKind.GLITCH)  # 30 km off, rejected
+    body = (await client.get(f"/vessels/{MMSI}/track")).json()
+    assert body["properties"]["points"] == 2
+    assert body["geometry"]["coordinates"] == [[10.0, 57.0], [10.2, 57.0]]
 
 
 async def test_single_fix_is_a_point_not_a_broken_line(

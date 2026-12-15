@@ -11,14 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 # One round trip, and the line never exists in Python: ST_MakeLine aggregates the points in
 # time order, ST_Simplify (Douglas-Peucker) thins it only when it is long, and ST_AsGeoJSON
 # serialises it. Bounds are [from, to): a half-open window so adjacent windows never share a
-# fix. geography is cast to geometry because the line/simplify functions work in degrees.
+# fix. GLITCH rows are evidence of a rejected outlier, not track points, so they are left out.
+# geography is cast to geometry because the line/simplify functions work in degrees.
 # One fix: ST_MakeLine needs two points, so the lone point itself is returned.
 SELECT_TRACK = text(
     """
     WITH pts AS (
         SELECT ts, geom::geometry AS g
         FROM positions
-        WHERE mmsi = :mmsi AND ts >= :ts_from AND ts < :ts_to
+        WHERE mmsi = :mmsi AND ts >= :ts_from AND ts < :ts_to AND kind <> 'GLITCH'
         ORDER BY ts
     ), agg AS (
         SELECT count(*) AS n, min(ts) AS first_ts, max(ts) AS last_ts,
