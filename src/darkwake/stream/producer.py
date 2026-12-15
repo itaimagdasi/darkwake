@@ -20,7 +20,7 @@ from collections.abc import Callable
 import redis
 
 from darkwake.domain.models import PositionReport
-from darkwake.stream.codec import PAYLOAD_FIELD, encode_position
+from darkwake.stream.codec import PAYLOAD_FIELD, encode_position, encode_watermark
 from darkwake.stream.sharding import raw_stream, shard_for
 
 
@@ -43,12 +43,28 @@ class ShardedProducer:
         self._batch_size = batch_size
         self._wall_ms = wall_ms
         self._pending: list[tuple[str, bytes]] = []
-        self.sent = 0
+        self._pending_watermarks = 0
+        self.sent = 0  # position entries
+        self.watermarks_sent = 0  # wm entries (K per heartbeat)
         self.flushes = 0
 
     def add(self, report: PositionReport) -> None:
         stream = raw_stream(shard_for(report.mmsi, self._shard_count))
-        self._pending.append((stream, encode_position(report, self._wall_ms())))
+        self._enqueue(stream, encode_position(report, self._wall_ms()))
+
+    def add_watermark(self, ts_ms: int) -> None:
+        """Heartbeat to *every* shard, so one with no traffic still sees event time move.
+
+        Queued behind everything already added, so within each shard the heartbeat comes
+        after every earlier fix: ``wm(t)`` is a promise about what has already been sent.
+        """
+        payload = encode_watermark(ts_ms)
+        for shard in range(self._shard_count):
+            self._pending_watermarks += 1  # before enqueue: it may flush, and must count this
+            self._enqueue(raw_stream(shard), payload)
+
+    def _enqueue(self, stream: str, payload: bytes) -> None:
+        self._pending.append((stream, payload))
         if len(self._pending) >= self._batch_size:
             self.flush()
 
@@ -62,6 +78,8 @@ class ShardedProducer:
         pipe.execute()
         count = len(self._pending)
         self._pending.clear()
-        self.sent += count
+        self.sent += count - self._pending_watermarks
+        self.watermarks_sent += self._pending_watermarks
+        self._pending_watermarks = 0
         self.flushes += 1
         return count

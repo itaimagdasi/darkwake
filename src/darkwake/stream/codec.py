@@ -7,6 +7,7 @@ so a consumer can refuse a format it doesn't understand instead of misreading it
 Short keys keep entries small: at ~16 M messages a day, every byte is ~16 MB of Redis RAM.
 """
 
+from dataclasses import dataclass
 from typing import Any
 
 import orjson
@@ -44,7 +45,10 @@ def encode_position(report: PositionReport, ingest_ms: int) -> bytes:
 
 def decode_position(payload: bytes) -> tuple[PositionReport, int]:
     """Inverse of :func:`encode_position`: returns the report and its ``ingest_ms``."""
-    data: dict[str, Any] = orjson.loads(payload)
+    return _position_from(orjson.loads(payload))
+
+
+def _position_from(data: dict[str, Any]) -> tuple[PositionReport, int]:
     if data.get("v") != SCHEMA_VERSION or data.get("type") != "pos":
         raise UnsupportedPayloadError(f"v={data.get('v')!r} type={data.get('type')!r}")
     report = PositionReport(
@@ -60,3 +64,22 @@ def decode_position(payload: bytes) -> tuple[PositionReport, int]:
         source=data["src"],
     )
     return report, int(data["ingest_ms"])
+
+
+@dataclass(frozen=True, slots=True)
+class Watermark:
+    """A heartbeat: the ingestor has reached event time ``ts_ms`` (DESIGN §3.4)."""
+
+    ts_ms: int
+
+
+def encode_watermark(ts_ms: int) -> bytes:
+    return orjson.dumps({"v": SCHEMA_VERSION, "type": "wm", "ts": ts_ms})
+
+
+def decode_message(payload: bytes) -> tuple[PositionReport, int] | Watermark:
+    """Decode either kind of entry that a shard stream carries."""
+    data: dict[str, Any] = orjson.loads(payload)
+    if data.get("v") == SCHEMA_VERSION and data.get("type") == "wm":
+        return Watermark(ts_ms=int(data["ts"]))
+    return _position_from(data)  # raises UnsupportedPayloadError on anything else

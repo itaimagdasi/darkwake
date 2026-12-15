@@ -15,6 +15,7 @@ from darkwake.db.engine import make_engine
 from darkwake.ingest.files import open_csv
 from darkwake.ingest.replay_clock import ReplayClock
 from darkwake.ingest.runner import run_ingest
+from darkwake.ingest.watermarks import WatermarkEmitter
 from darkwake.observability.logging import configure_logging
 from darkwake.services.tracker import run_tracker
 from darkwake.stream.consumer import ShardConsumer
@@ -36,12 +37,18 @@ def ingest(path: Path, speed: float | None) -> int:
     client = redis.Redis.from_url(str(settings.redis_url))
     producer = ShardedProducer(client, settings.shard_count, settings.ingest_batch_size)
     with open_csv(path) as lines:
-        stats = run_ingest(lines, producer, ReplayClock(speed))
+        stats = run_ingest(
+            lines,
+            producer,
+            ReplayClock(speed),
+            watermarks=WatermarkEmitter(settings.watermark_interval_ms),
+        )
     rejected = ", ".join(f"{r.value}={n}" for r, n in sorted(stats.rejected.items()))
     print(
         f"ingested {stats.accepted:,} of {stats.rows:,} rows in {stats.elapsed_s:.1f}s "
         f"({stats.rows_per_s:,.0f} rows/s, {producer.flushes:,} round trips) "
-        f"into {settings.shard_count} shards; rejected: {rejected or 'none'}"
+        f"into {settings.shard_count} shards (+{producer.watermarks_sent:,} watermark entries); "
+        f"rejected: {rejected or 'none'}"
     )
     return 0
 

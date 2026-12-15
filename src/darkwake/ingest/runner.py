@@ -9,12 +9,15 @@ from typing import Protocol
 from darkwake.domain.models import PositionReport
 from darkwake.ingest.dma_csv import Rejected, RejectReason, read_dma_csv
 from darkwake.ingest.replay_clock import ReplayClock
+from darkwake.ingest.watermarks import WatermarkEmitter
 
 
 class Producer(Protocol):
     """What the loop needs from a producer (ShardedProducer in prod, a fake in tests)."""
 
     def add(self, report: PositionReport) -> None: ...
+
+    def add_watermark(self, ts_ms: int) -> None: ...
 
     def flush(self) -> int: ...
 
@@ -28,6 +31,7 @@ MIN_SLEEP_S = 0.005
 @dataclass
 class IngestStats:
     accepted: int = 0
+    watermarks: int = 0  # heartbeats emitted (each goes to every shard)
     rejected: Counter[RejectReason] = field(default_factory=Counter)
     elapsed_s: float = 0.0
 
@@ -46,6 +50,7 @@ def run_ingest(
     clock: ReplayClock,
     sleep: Callable[[float], None] = time.sleep,
     now: Callable[[], float] = time.perf_counter,
+    watermarks: WatermarkEmitter | None = None,
 ) -> IngestStats:
     stats = IngestStats()
     started = now()
@@ -58,6 +63,9 @@ def run_ingest(
             # Never hold buffered messages while idle: send them, then wait.
             producer.flush()
             sleep(delay)
+        if watermarks is not None and (heartbeat := watermarks.observe(result.ts_ms)) is not None:
+            producer.add_watermark(heartbeat)
+            stats.watermarks += 1
         producer.add(result)
         stats.accepted += 1
     producer.flush()

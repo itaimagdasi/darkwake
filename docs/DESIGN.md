@@ -130,7 +130,7 @@ epoch key   epoch:shard:{k}  = INCR on every successful acquire   (fencing token
 
 - **Shard watermark** `W_k = max_event_ts_seen_k − ALLOWED_LATENESS` (default 60 s).
 - Event-time timers (gap deadlines, rendezvous ticks) fire only when the watermark passes them.
-- **Idle-shard problem:** a shard with no traffic would freeze its watermark, and with it every downstream min-watermark. The ingestor therefore appends a `wm` heartbeat to **every** shard once per replay-second of event time.
+- **Idle-shard problem:** a shard with no traffic would freeze its watermark, and with it every downstream min-watermark. The ingestor therefore appends a `wm` heartbeat to **every** shard once per `watermark_interval_ms` of event time (default 5 s).
 - **Global watermark for the rendezvous stage:** each tracker forwards `{"type":"wm","shard":k,"ts":W_k}` into `positions.slow`. The rendezvous stage uses `W_global = min_k W_k`.
 
 ### 3.5 Ingestor (stateless)
@@ -160,9 +160,12 @@ pos ──► dedupe ──► reorder buffer ──(released in event-time orde
 wm  ──► advance W_k ──► release reorder buffers ──► fire gap deadlines ──► forward wm
 ```
 
-- **Dedupe:** per vessel, keep the last 32 `(ts, round(lat,5), round(lon,5))` tuples in a bounded deque. DMA has many duplicates because several base stations hear the same transmission.
-  - Same `ts` with a *different* position is counted as `conflicting_duplicate`, which is a spoof/identity signal.
-- **Reorder buffer:** a per-vessel min-heap by `ts`. Fixes are released when `ts ≤ W_k`. Fixes arriving with `ts < last_released_ts` are **late**: they are counted and dropped from detection but still stored in `positions` (`kind='LATE'`). The cost of waiting for late data is alert latency (`ALLOWED_LATENESS`). This trade-off is configurable and benchmarked.
+- **Dedupe:** per vessel, keep the last 32 timestamps (FIFO, `dedupe_window`) with a *fingerprint* of the fix they carried. DMA has many duplicates because several base stations hear the same transmission (38% of rows). A second fix for a `(mmsi, ts)` is classified as `DUPLICATE` (identical), `VARIANT` (same ~1 m cell, another field differs: 1,544 in 600 k real rows) or `CONFLICTING` (other position: 1,884, a spoof/identity signal, counted separately).
+  - **Which copy survives is decided by content, not arrival** (P3): the smallest fingerprint wins, and the reorder buffer swaps the held fix if a smaller copy arrives before release. "First wins" was the first design and failed the §8 shuffle test: measured on the first 600 k rows of the 6 h replay, a 5% shuffle changed the surviving fix for 26 of 1,073 vessels.
+  - The guarantee holds for disorder strictly under `ALLOWED_LATENESS`. A copy arriving after its sibling was released is counted and dropped; no buffer can reconcile that.
+- **Reorder buffer:** **one min-heap per shard** (not per vessel), keyed `(ts, mmsi, seq)`. The watermark is per shard, so "release everything ≤ W_k" is a pop-while on one heap, O(log n); per-vessel heaps would need a scan over all vessels at every watermark step. A fix is **late** when its vessel already had a fix released at the same or a later time (judged per vessel, not against W_k, because that is what detector ordering needs). Late fixes are counted and dropped from detection but still stored in `positions` (`kind='LATE'`). The cost of waiting for late data is alert latency (`ALLOWED_LATENESS`). This trade-off is configurable and benchmarked.
+- **Per message, not per batch:** the watermark moves and the buffer releases inside each message's handler, so output depends only on the message sequence, never on how reads were chunked (P3). A finite input (replay, tests) ends with `drain()`; a live system never calls it, and no "end of time" watermark is ever written to a stream.
+- **Heartbeats:** the ingestor emits `wm` to every shard whenever event time enters a new `watermark_interval_ms` bucket (default 5 s: measured +9.4% stream entries at 1 s on the 6 h replay, about 2% at 5 s; far below the 60 s lateness and 30 min gap windows). They are event-driven, not timer-driven: a hole in the input produces one heartbeat when it ends, not one per missed second.
 - **Vessel state** (in memory, checkpointed per shard): last accepted fix, a short fix history (for spoof confirmation), an EWMA of the reporting interval, a `track_established` flag (≥ 10 fixes within 1 h), an open gap (if any), and static data (ship type, name).
 - **Deadline heap (per shard):** `(gap_deadline_ts, mmsi, version)` with lazy deletion. A new fix bumps `version`, invalidating the old deadline in O(1) instead of removing it from the middle of the heap.
 
@@ -461,7 +464,7 @@ Each slice ends in something **runnable and tested**. "Own it" lists what you sh
 ### Phase 2 · Per-vessel detection (week 2)
 | Slice | Deliverable | Done when | Own it |
 |-------|-------------|-----------|--------|
-| 2.1 | Dedupe + reorder buffer + watermarks + `wm` heartbeats | Hypothesis: shuffled input → sorted release; idle shard advances | event vs processing time, watermarks |
+| 2.1 ✅ | Dedupe + reorder buffer + watermarks + `wm` heartbeats | Hypothesis: shuffled input → sorted release; idle shard advances | event vs processing time, watermarks |
 | 2.2 | Spoof detector (pure) with confirmation | table tests: glitch ≠ teleport, HSC threshold | false-positive control, lookahead trade-off |
 | 2.3 | `anomaly_events` + deterministic `event_key` + `events` stream | duplicate delivery → one row | idempotency keys, uuid5 |
 | 2.4 | Gap detector + deadline heap (lazy deletion) + coverage/edge rules | unit: open fires on watermark, close computes displacement | heaps, timers without messages |

@@ -28,6 +28,15 @@ class Settings(BaseSettings):
     shard_count: int = Field(default=8, ge=1, le=1024)
     ingest_batch_size: int = Field(default=200, ge=1, le=10_000)
 
+    # Event time (DESIGN §3.4, P1). The ingestor appends a `wm` heartbeat to every shard each
+    # time event time crosses one of these intervals, so an idle shard's watermark still moves.
+    watermark_interval_ms: int = Field(default=5000, ge=1)
+    # How far behind the newest event time a fix may arrive and still be put in order.
+    # Bigger = tolerates more disorder, but every alert is delayed by this much.
+    allowed_lateness_ms: int = Field(default=60_000, ge=0)
+    # Per vessel: how many recent fixes to remember for duplicate detection.
+    dedupe_window: int = Field(default=32, ge=1)
+
     # Phase 1: one tracker owns all shards. The name must be stable across restarts:
     # Redis keeps unacked entries per consumer name, and a restart re-reads them by it.
     tracker_id: str = Field(default="tracker-0", min_length=1)

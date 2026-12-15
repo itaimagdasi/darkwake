@@ -36,3 +36,11 @@ def test_rejects_non_postgres_database_url(monkeypatch: pytest.MonkeyPatch) -> N
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+def test_watermark_defaults() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.watermark_interval_ms == 5000
+    assert settings.allowed_lateness_ms == 60_000
+    assert settings.dedupe_window == 32

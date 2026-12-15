@@ -2,7 +2,14 @@ import orjson
 import pytest
 
 from darkwake.domain.models import NavStatus, PositionReport, ShipCategory
-from darkwake.stream.codec import UnsupportedPayloadError, decode_position, encode_position
+from darkwake.stream.codec import (
+    UnsupportedPayloadError,
+    Watermark,
+    decode_message,
+    decode_position,
+    encode_position,
+    encode_watermark,
+)
 
 REPORT = PositionReport(
     mmsi=470689000,
@@ -39,3 +46,26 @@ def test_unknown_version_or_type_is_refused(change: dict[str, object]) -> None:
 
     with pytest.raises(UnsupportedPayloadError):
         decode_position(payload)
+
+
+def test_watermark_round_trip() -> None:
+    assert decode_message(encode_watermark(1796882460000)) == Watermark(ts_ms=1796882460000)
+
+
+def test_watermark_payload_matches_the_documented_schema() -> None:
+    assert orjson.loads(encode_watermark(42)) == {"v": 1, "type": "wm", "ts": 42}
+
+
+def test_decode_message_still_decodes_positions() -> None:
+    assert decode_message(encode_position(REPORT, ingest_ms=7)) == (REPORT, 7)
+
+
+def test_decode_position_refuses_a_watermark() -> None:
+    with pytest.raises(UnsupportedPayloadError):
+        decode_position(encode_watermark(1))
+
+
+@pytest.mark.parametrize("change", [{"v": 2}, {"type": "mystery"}])
+def test_decode_message_refuses_unknown_version_or_type(change: dict[str, object]) -> None:
+    with pytest.raises(UnsupportedPayloadError):
+        decode_message(orjson.dumps({"v": 1, "type": "wm", "ts": 1} | change))

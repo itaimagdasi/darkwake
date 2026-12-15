@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from darkwake.db.positions import insert_positions
 from darkwake.domain.models import PositionReport
 from darkwake.observability.logging import get_logger
-from darkwake.stream.codec import PAYLOAD_FIELD, decode_position
+from darkwake.stream.codec import PAYLOAD_FIELD, Watermark, decode_message
 from darkwake.stream.consumer import Entry, ShardConsumer
 from darkwake.stream.sharding import stream_shard
 
@@ -38,6 +38,7 @@ class TrackerStats:
     rows_sent: int = 0
     deadlettered: int = 0
     missing: int = 0  # deleted from the stream while pending: nothing left to process
+    watermarks: int = 0  # heartbeats: acked, not yet fed to the pipeline (needs checkpoints, 2.5)
 
 
 async def process_batch(
@@ -54,7 +55,7 @@ async def process_batch(
             log.warning("entry_missing", shard=stream_shard(entry.stream), entry_id=entry.entry_id)
             continue
         try:
-            report, _ingest_ms = decode_position(entry.fields[PAYLOAD_KEY])
+            decoded = decode_message(entry.fields[PAYLOAD_KEY])
         except (KeyError, TypeError, ValueError) as exc:  # pydantic/orjson errors are ValueErrors
             # Deterministic failure: retrying the same bytes can never succeed.
             await consumer.deadletter(entry, repr(exc))
@@ -66,7 +67,10 @@ async def process_batch(
             )
             stats.deadlettered += 1
             continue
-        reports.append(report)
+        if isinstance(decoded, Watermark):
+            stats.watermarks += 1  # nothing to store; acked with the batch
+            continue
+        reports.append(decoded[0])
 
     if reports:
         async with engine.begin() as conn:  # commits on exit, rolls back on exception
