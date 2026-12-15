@@ -8,6 +8,7 @@ dependencies = [
     "alembic>=1.13",
     "asyncpg>=0.29",
     "fastapi>=0.168.1",
+    "h3>=4.5.1",
     "orjson>=3.13.0",
     "pydantic-settings>=2.4",
     "redis>=5.0",
@@ -60,8 +61,14 @@ select = [
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "bench"]
 plugins = ["pydantic.mypy"]
+
+# h3 ships no type stubs or py.typed marker. Its use is confined to detectors/spatial_index.py,
+# whose own signatures are fully typed, so the untyped calls do not leak.
+[[tool.mypy.overrides]]
+module = ["h3"]
+ignore_missing_imports = true
 
 # ---------------------------------------------------------------- pytest
 [tool.pytest.ini_options]

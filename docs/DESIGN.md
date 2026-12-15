@@ -319,7 +319,7 @@ All thresholds live in `config.py` (pydantic-settings, env-overridable) and are 
    - candidates = vessels in `grid_disk(cell, 1)`;
    - exact `haversine ≤ D` (500 m) filter;
    - pairs normalised as `(min, max)` and **sorted** before processing (P3).
-3. **Choosing `RES`:** the cell inner radius must be ≥ `D`, so any pair within `D` lands in the same or an adjacent cell. H3 average edge lengths are about 1.41 km (res 7) and 0.53 km (res 8). Res 8's inner radius (~0.46 km) is below 500 m, so **res 7** is the choice. Average edge length is not minimum edge length, so this is enforced by a **property-based test** (Hypothesis): the H3 join must return exactly the same pair set as brute force on random clustered points.
+3. **Choosing `RES`:** the cell inner radius must be ≥ `D`, so any pair within `D` lands in the same or an adjacent cell. H3 average edge lengths are about 1.41 km (res 7) and 0.53 km (res 8). Res 8's inner radius (~0.46 km) is below 500 m, so **res 7** is the choice. Measured (Slice 3.2, 300 seeded clusters of 40 vessels within 0.6 km): res 8 misses pairs in about 0.3% of trials (1 of 300) and res 9 in every trial; res 7 never does. Average edge length is not minimum edge length, so this is enforced by a **property-based test** (Hypothesis): the H3 join must return exactly the same pair set as brute force on random clustered points.
 4. **Pair state machine, with hysteresis:**
    ```
    (none) ──within D──► CANDIDATE ──continuous ≥ T_MIN (60 min)──► OPEN ──► emit RENDEZVOUS/OPEN
@@ -475,11 +475,13 @@ Each slice ends in something **runnable and tested**. "Own it" lists what you sh
 
 > **Where D5 stands after 2.6:** done. `positions.kind` (`SAMPLED | ANCHOR | LATE | GLITCH`) records why each row was stored. Sampling runs after the detectors, its last bucket per vessel is in the checkpoint (snapshot v2), and anchors are written in the same transaction as their event. Notes: a fix that is both sampled and an anchor keeps the *first* reason (anchors are emitted before sampling, so the event's fixes read `ANCHOR`); `GLITCH` rows are excluded from `GET /vessels/{mmsi}/track`; fixes left unresolved at end of input are still counted, not stored; re-ingesting an already-processed input beyond dedupe's memory comes back as `LATE` rows (rule 4), the only rows such a re-run can add. Rendezvous anchors (rule 3, last bullet) arrive with the rendezvous stage in 3.3.
 
+> **Where B3 stands after 3.2:** `bench/b3_spatial_join.py` compares naive and H3 (res 7, D = 500 m): 6.4 ms vs 277 ms at 1k, 170 ms vs 315 s at 20k (about 1,850×), H3 576 ms at 50k (naive skipped). The PostGIS `ST_DWithin` arm is deferred to 4.2.
+
 ### Phase 3 · Distribution, spatial join, live UI (week 3)
 | Slice | Deliverable | Done when | Own it |
 |-------|-------------|-----------|--------|
 | 3.1 ✅ | Leases + epoch fencing + XAUTOCLAIM takeover + deadletter; N trackers | chaos test: kill 1 of 2 → survivor takes shards; **event diff empty** | leases, fencing tokens, PEL |
-| 3.2 | `spatial_index.py`: naive + H3 join; Hypothesis equivalence test | property test passes; B3 script runs | H3, resolution choice, complexity |
+| 3.2 ✅ | `spatial_index.py`: naive + H3 join; Hypothesis equivalence test | property test passes; B3 script runs | H3, resolution choice, complexity |
 | 3.3 | Rendezvous stage: slow samples, global watermark, pair state machine with hysteresis | e2e on fixture with synthetic pair → one OPEN + one CLOSE | repartitioning, min-watermark, hysteresis |
 | 3.4 | `/events` (keyset) + `/ws/events` fan-out with bounded queues | slow-client test gets disconnected, others unaffected | WebSocket backpressure |
 | 3.5 | Thin UI (§7.2) | demo flow works at 100× | — (keep small) |

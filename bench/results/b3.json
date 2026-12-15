@@ -1,0 +1,38 @@
+{
+  "benchmark": "B3",
+  "d_km": 0.5,
+  "h3_res": 7,
+  "seed": 42,
+  "python": "3.12.16",
+  "machine": "Windows AMD64 Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+  "rows": [
+    {
+      "n": 1000,
+      "pairs": 4767,
+      "h3_ms": 6.38,
+      "naive_ms": 276.5,
+      "speedup": 43.3
+    },
+    {
+      "n": 5000,
+      "pairs": 23436,
+      "h3_ms": 33.39,
+      "naive_ms": 17081.98,
+      "speedup": 511.6
+    },
+    {
+      "n": 20000,
+      "pairs": 94561,
+      "h3_ms": 169.96,
+      "naive_ms": 315131.19,
+      "speedup": 1854.1
+    },
+    {
+      "n": 50000,
+      "pairs": 242979,
+      "h3_ms": 576.18,
+      "naive_ms": null
+    }
+  ],
+  "note": "h3_ms and naive_ms: best of N runs (5 for h3; naive at n=1000 is the median of 5, a single run for naive at n>=5000); h3 measured in a separate pass from naive. Laptop CPU throttles after ~1 min of load, so best-of is the stable statistic"
+}
