@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from darkwake.config import Settings
+from darkwake.detectors.spoof import SpoofConfig
 
 ENV_VARS = ("DARKWAKE_DATABASE_URL", "DARKWAKE_REDIS_URL")
 
@@ -44,3 +45,15 @@ def test_watermark_defaults() -> None:
     assert settings.watermark_interval_ms == 5000
     assert settings.allowed_lateness_ms == 60_000
     assert settings.dedupe_window == 32
+
+
+def test_spoof_settings_build_a_detector_config() -> None:
+    s = Settings()
+    cfg = SpoofConfig(
+        min_jump_km=s.spoof_min_jump_km,
+        vmax_kn=s.spoof_vmax_kn,
+        vmax_hsc_kn=s.spoof_vmax_hsc_kn,
+        confirmation=s.spoof_confirmation,
+        confirm_max_fixes=s.spoof_confirm_max_fixes,
+    )
+    assert cfg == SpoofConfig()  # the two sets of defaults must not drift apart

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "darkwake"
-PURE = ["domain", "tracking"]
+PURE = ["domain", "tracking", "detectors"]
 FORBIDDEN = {
     "darkwake.stream",
     "darkwake.db",

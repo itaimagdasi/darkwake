@@ -37,6 +37,13 @@ class Settings(BaseSettings):
     # Per vessel: how many recent fixes to remember for duplicate detection.
     dedupe_window: int = Field(default=32, ge=1)
 
+    # Spoof detector (DESIGN §6.1). Speeds in knots; a jump needs both distance and speed.
+    spoof_min_jump_km: float = Field(default=1.0, ge=0)
+    spoof_vmax_kn: float = Field(default=50.0, gt=0)
+    spoof_vmax_hsc_kn: float = Field(default=70.0, gt=0)  # high-speed craft
+    spoof_confirmation: bool = True  # False = the ablation of §8
+    spoof_confirm_max_fixes: int = Field(default=3, ge=1)
+
     # Phase 1: one tracker owns all shards. The name must be stable across restarts:
     # Redis keeps unacked entries per consumer name, and a restart re-reads them by it.
     tracker_id: str = Field(default="tracker-0", min_length=1)
