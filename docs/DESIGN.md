@@ -52,7 +52,10 @@ All Python services ship as **one image** with different entrypoints (`darkwake 
 
 - **Source:** Danish Maritime Authority daily AIS dumps (`aisdk-YYYY-MM-DD.zip`, one CSV inside, ~600 MB zipped / ~3 GB / ~16 M rows per day). **Verified in Phase 0: URL, terms, timezone (UTC), columns and quirks are documented in [data.md](data.md).**
 - **Fields we use:** `Timestamp, Type of mobile, MMSI, Latitude, Longitude, Navigational status, SOG, COG, Heading, IMO, Callsign, Name, Ship type, Length, Data source type`.
-- **Text labels → ITU codes (adapter rule):** DMA writes *Navigational status* and *Ship type* as **text** (`"At anchor"`, `"HSC"`, `"Tug"`), not as AIS numeric codes. The DMA adapter (Phase 1.1) maps them to the ITU-R M.1371 codes, so the domain model and the detector specs (§6) stay source-agnostic. aisstream.io, for example, sends the codes. Unknown labels map to "not available", and the mapping table is unit-tested.
+- **Text labels → domain enums (adapter rule, decided in slice 1.1):** DMA writes *Navigational status* and *Ship type* as **text** (`"At anchor"`, `"HSC"`, `"Tug"`), not as AIS numeric codes. The adapter maps them into source-agnostic domain enums (`darkwake.domain.models`):
+  - **`NavStatus` = the ITU-R M.1371 codes 0–15.** DMA's 16 labels map onto them 1:1, so nothing is lost; a test asserts the mapping is lossless.
+  - **`ShipCategory` = a category enum, *not* the ITU number.** ITU ship types are two digits (70–79 = cargo, where the second digit carries the hazard class). DMA keeps only the category, so the second digit is gone at the source. Turning "Cargo" back into 70 would invent precision. The category is what both sources can honestly provide: aisstream.io's numeric code maps *down* to it.
+  - Unknown labels map to `NOT_DEFINED` / `UNDEFINED`. Every label seen in a full day has a mapping, and a new label fails a test.
 - **Working set (keeps it laptop-sized and reproducible):**
   - **Region:** Danish straits / Skagerrak–Kattegat bounding box. This is a busy chokepoint with real anchorage and bunkering activity off Skagen, so it contains *natural* rendezvous candidates, not only injected ones.
   - **Window:** a 6-hour slice of a single day (config). Full days are millions of rows; benchmarks scale the window up.
@@ -91,7 +94,7 @@ Each entry has one field `d` = orjson-encoded payload (readable in `redis-cli`),
 // type = "pos"
 {"v":1,"type":"pos","mmsi":219000123,"ts":1717243200000,      // event time, epoch ms UTC
  "lat":57.71,"lon":10.59,"sog":11.2,"cog":45.0,"hdg":44,
- "nav":0,"ship_type":80,"src":"dma","ingest_ms":1734260000123} // ingest_ms only for latency metrics
+ "nav":0,"ship":"CARGO","src":"dma","ingest_ms":1734260000123} // ingest_ms only for latency metrics
 // type = "wm"  (watermark heartbeat, see 3.4)
 {"v":1,"type":"wm","ts":1717243260000}
 ```
@@ -265,7 +268,7 @@ All thresholds live in `config.py` (pydantic-settings, env-overridable) and are 
 
 **Jump candidate** when *all* of the following hold:
 - `d > D_MIN_JUMP` (1 km). This guards against tiny `dt` turning GPS noise into a huge speed.
-- `v > V_MAX(ship_type)`: 50 kn by default, 70 kn for HSC (ship types 40–49).
+- `v > V_MAX(ship_type)`: 50 kn by default, 70 kn for `ShipCategory.HSC`.
 - `t2 > t1` (`dt == 0` is handled by dedupe).
 
 **Confirmation, with one fix of lookahead** (the key design idea):
@@ -288,7 +291,7 @@ All thresholds live in `config.py` (pydantic-settings, env-overridable) and are 
 | Rule | Removes |
 |------|---------|
 | `track_established` (≥ 10 fixes in the last hour) | vessels briefly at the edge of reception |
-| `SOG ≥ 2 kn` and nav status ∉ {at anchor (1), moored (5)} | anchored/moored ships that legitimately report every 3 min |
+| `SOG ≥ 2 kn` and nav status ∉ {`AT_ANCHOR` (1), `MOORED` (5)} | anchored/moored ships that legitimately report every 3 min |
 | last fix in an H3 res-6 cell with `coverage ≥ COVERAGE_MIN` | ships sailing out of terrestrial AIS range (~40 nm offshore) |
 | last fix > `EDGE_MARGIN_KM` (10 km) from the replay bbox edge | ships that simply left our filtered region (a trap created by our own bbox filter) |
 
@@ -301,7 +304,7 @@ All thresholds live in `config.py` (pydantic-settings, env-overridable) and are 
 
 **Why it needs its own stage (P5):** vessels A and B usually hash to *different* shards, so no tracker can see the pair. Trackers therefore **repartition** the relevant subset into `positions.slow` (the same idea as a Kafka Streams repartition topic), and a stage keyed by *space* does the join.
 
-**Slow-sample emission (tracker side):** at most 1 sample per vessel per 60 s of event time, when `SOG ≤ 3 kn`. Tugs, pilots, SAR and port tenders (ship types 50–53) are excluded: they legitimately stay alongside other ships.
+**Slow-sample emission (tracker side):** at most 1 sample per vessel per 60 s of event time, when `SOG ≤ 3 kn`. Tugs, pilots, SAR and port tenders (`ShipCategory` `TUG`, `PILOT`, `SAR`, `PORT_TENDER`) are excluded: they legitimately stay alongside other ships.
 
 **Rendezvous stage:**
 
@@ -449,7 +452,7 @@ Each slice ends in something **runnable and tested**. "Own it" lists what you sh
 ### Phase 1 · Walking skeleton (week 1): CSV → Redis → worker → PostGIS → API
 | Slice | Deliverable | Done when | Own it |
 |-------|-------------|-----------|--------|
-| 1.1 | `dma_csv.py` + Pydantic models + reject reasons | table-driven unit tests incl. 91/181, bad MMSI | Pydantic v2 validation, streaming parse |
+| 1.1 ✅ | `dma_csv.py` + Pydantic models + reject reasons | table-driven unit tests incl. 91/181 (and the real lat 91 / lon 0), bad MMSI | Pydantic v2 validation, streaming parse |
 | 1.2 | `sharding.py` + producer (pipelined XADD to K streams) + replay clock | unit test: stable shard across processes; speed test | stable hashing, pipelining |
 | 1.3 | Single tracker over all K shards: XREADGROUP → bulk insert → XACK after commit | integration test: fixture → exact row count; **run twice → same count** | at-least-once, idempotency, ack ordering |
 | 1.4 | API `/vessels/{mmsi}/track`, `/health/*`; structlog JSON | curl returns GeoJSON; logs carry `shard`, `mmsi` | async sessions, readiness vs liveness |
