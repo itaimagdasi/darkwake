@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from darkwake.config import Settings
+from darkwake.detectors.gap import GapConfig
 from darkwake.detectors.spoof import SpoofConfig
 
 ENV_VARS = ("DARKWAKE_DATABASE_URL", "DARKWAKE_REDIS_URL")
@@ -57,3 +58,23 @@ def test_spoof_settings_build_a_detector_config() -> None:
         confirm_max_fixes=s.spoof_confirm_max_fixes,
     )
     assert cfg == SpoofConfig()  # the two sets of defaults must not drift apart
+
+
+def test_gap_settings_build_a_detector_config() -> None:
+    s = Settings(_env_file=None)
+    cfg = GapConfig(
+        gap_ms=s.gap_ms,
+        track_min_fixes=s.gap_track_min_fixes,
+        track_window_ms=s.gap_track_window_ms,
+        min_sog_kn=s.gap_min_sog_kn,
+        edge_margin_km=s.gap_edge_margin_km,
+        coverage_min=s.gap_coverage_min,
+        use_coverage=s.gap_coverage_mask,
+    )
+    assert cfg == GapConfig()  # the two sets of defaults must not drift apart
+    assert s.replay_bbox is None
+
+
+def test_replay_bbox_is_read_from_json_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DARKWAKE_REPLAY_BBOX", "[7.5, 54.5, 13.0, 58.0]")
+    assert Settings(_env_file=None).replay_bbox == (7.5, 54.5, 13.0, 58.0)

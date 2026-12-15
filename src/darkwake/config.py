@@ -44,6 +44,18 @@ class Settings(BaseSettings):
     spoof_confirmation: bool = True  # False = the ablation of §8
     spoof_confirm_max_fixes: int = Field(default=3, ge=1)
 
+    # Gap detector (DESIGN §6.2). Event-time durations in ms.
+    gap_ms: int = Field(default=30 * 60_000, ge=1)  # silence that makes a "dark gap"
+    gap_track_min_fixes: int = Field(default=10, ge=1)  # "track established": this many...
+    gap_track_window_ms: int = Field(default=60 * 60_000, ge=1)  # ...within this window
+    gap_min_sog_kn: float = Field(default=2.0, ge=0)  # slower than this is not "sailing"
+    gap_edge_margin_km: float = Field(default=10.0, ge=0)
+    gap_coverage_min: float = Field(default=0.5, ge=0, le=1)
+    gap_coverage_mask: bool = True  # False = the ablation of §8
+    # The region the replay was filtered to: min_lon, min_lat, max_lon, max_lat (JSON in env).
+    # Unset = the edge rule has nothing to measure against and is off.
+    replay_bbox: tuple[float, float, float, float] | None = None
+
     # Phase 1: one tracker owns all shards. The name must be stable across restarts:
     # Redis keeps unacked entries per consumer name, and a restart re-reads them by it.
     tracker_id: str = Field(default="tracker-0", min_length=1)
