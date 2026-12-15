@@ -14,6 +14,7 @@ import redis.asyncio as aioredis
 
 from darkwake.config import get_settings
 from darkwake.db.engine import make_engine
+from darkwake.eval import cli as eval_cli
 from darkwake.ingest.files import open_csv
 from darkwake.ingest.replay_clock import ReplayClock
 from darkwake.ingest.runner import run_ingest
@@ -178,7 +179,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="treat the input as finite: exit when positions.slow is drained",
     )
     sub.add_parser("api", help="serve the HTTP API")
+    eval_cli.add_parser(sub)
     args = parser.parse_args(argv)
+    if args.command == "eval":
+        return eval_cli.main(args)
     if args.command == "api":
         return serve_api()
     if args.command == "track":

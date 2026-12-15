@@ -1,0 +1,313 @@
+{
+ "meta": {
+  "seed": 42,
+  "input": "kattegat-2026-12-10T06-12.csv",
+  "truth": {
+   "requested": {
+    "DARK_GAP": 20,
+    "TELEPORT": 20,
+    "glitch": 20,
+    "RENDEZVOUS": 10,
+    "short_stay": 5,
+    "wide_stay": 5
+   },
+   "placed": {
+    "DARK_GAP": 20,
+    "TELEPORT": 20,
+    "glitch": 20,
+    "RENDEZVOUS": 10,
+    "short_stay": 5,
+    "wide_stay": 5
+   },
+   "source": "kattegat-2026-12-10T06-12.csv",
+   "source_vessels": 1166,
+   "source_fixes_deduped": 1151072
+  },
+  "hardware": {
+   "platform": "Windows-11-10.0.26200-SP0",
+   "cpu_count": 16,
+   "python": "3.12.16"
+  },
+  "settings": {
+   "shard_count": 8,
+   "allowed_lateness_ms": 60000,
+   "gap_ms": 1800000,
+   "spoof_vmax_kn": 50.0,
+   "spoof_confirmation": true,
+   "rdv_d_km": 0.5,
+   "rdv_t_min_ms": 3600000,
+   "rdv_hysteresis": true,
+   "replay_bbox": [
+    9.5,
+    55.3,
+    12.8,
+    58.2
+   ]
+  },
+  "tolerance_ms": 300000,
+  "disorder": {
+   "shuffle_frac": 0.05,
+   "dup_frac": 0.03,
+   "jitter_s": 30
+  }
+ },
+ "baseline": {
+  "run": {
+   "events": {
+    "DARK_GAP": 37,
+    "RENDEZVOUS": 4280,
+    "TELEPORT": 8
+   },
+   "positions": 1829294,
+   "vessels": 1166,
+   "vessel_hours": 6212.0,
+   "glitches_rejected": 8,
+   "late_fixes": 0,
+   "elapsed_s": 146.9,
+   "positions_per_s": 12454
+  },
+  "alerts_per_1000_vessel_hours": {
+   "DARK_GAP": 5.96,
+   "RENDEZVOUS": 688.99,
+   "TELEPORT": 1.29
+  },
+  "review_sample": "eval/review_baseline.json (label by hand)"
+ },
+ "injected": {
+  "scores": {
+   "DARK_GAP": {
+    "targets": 20,
+    "decoys": 0,
+    "matched_targets": 20,
+    "recall": 1.0,
+    "alerts_on_injected": 20,
+    "true_alerts": 20,
+    "precision": 1.0,
+    "decoys_flagged": 0,
+    "decoy_fpr": null,
+    "unscored_alerts": 54,
+    "latency_p50_ms": 1860000,
+    "latency_p95_ms": 1860000,
+    "latency_max_ms": 1860000,
+    "latency_floor_ms": 1800000
+   },
+   "TELEPORT": {
+    "targets": 20,
+    "decoys": 20,
+    "matched_targets": 20,
+    "recall": 1.0,
+    "alerts_on_injected": 20,
+    "true_alerts": 20,
+    "precision": 1.0,
+    "decoys_flagged": 0,
+    "decoy_fpr": 0.0,
+    "unscored_alerts": 8,
+    "latency_p50_ms": 69000,
+    "latency_p95_ms": 88000,
+    "latency_max_ms": 90000,
+    "latency_floor_ms": 0
+   },
+   "RENDEZVOUS": {
+    "targets": 10,
+    "decoys": 10,
+    "matched_targets": 10,
+    "recall": 1.0,
+    "alerts_on_injected": 12,
+    "true_alerts": 10,
+    "precision": 0.8333333333333334,
+    "decoys_flagged": 0,
+    "decoy_fpr": 0.0,
+    "unscored_alerts": 4262,
+    "latency_p50_ms": 3687000,
+    "latency_p95_ms": 3717000,
+    "latency_max_ms": 3717000,
+    "latency_floor_ms": 3600000
+   }
+  },
+  "run": {
+   "events": {
+    "DARK_GAP": 74,
+    "RENDEZVOUS": 4274,
+    "TELEPORT": 28
+   },
+   "positions": 1819101,
+   "vessels": 1186,
+   "vessel_hours": 6257.6,
+   "glitches_rejected": 28,
+   "late_fixes": 0,
+   "elapsed_s": 138.8,
+   "positions_per_s": 13109
+  }
+ },
+ "disorder": {
+  "identical": true,
+  "only_in_ordered": [],
+  "only_in_disordered": [],
+  "changed": [],
+  "ordered_events": 4376,
+  "disordered_events": 4376,
+  "run": {
+   "events": {
+    "DARK_GAP": 74,
+    "RENDEZVOUS": 4274,
+    "TELEPORT": 28
+   },
+   "positions": 1873803,
+   "vessels": 1186,
+   "vessel_hours": 6257.5,
+   "glitches_rejected": 28,
+   "late_fixes": 0,
+   "elapsed_s": 135.5,
+   "positions_per_s": 13830
+  }
+ },
+ "ablations": [
+  {
+   "name": "spoof confirmation off",
+   "detector": "TELEPORT",
+   "flags": {
+    "spoof_confirmation": false
+   },
+   "scores": {
+    "DARK_GAP": {
+     "targets": 20,
+     "decoys": 0,
+     "matched_targets": 20,
+     "recall": 1.0,
+     "alerts_on_injected": 20,
+     "true_alerts": 20,
+     "precision": 1.0,
+     "decoys_flagged": 0,
+     "decoy_fpr": null,
+     "unscored_alerts": 53,
+     "latency_p50_ms": 1860000,
+     "latency_p95_ms": 1860000,
+     "latency_max_ms": 1860000,
+     "latency_floor_ms": 1800000
+    },
+    "TELEPORT": {
+     "targets": 20,
+     "decoys": 20,
+     "matched_targets": 20,
+     "recall": 1.0,
+     "alerts_on_injected": 60,
+     "true_alerts": 20,
+     "precision": 0.3333333333333333,
+     "decoys_flagged": 20,
+     "decoy_fpr": 1.0,
+     "unscored_alerts": 22,
+     "latency_p50_ms": 60000,
+     "latency_p95_ms": 60000,
+     "latency_max_ms": 74000,
+     "latency_floor_ms": 0
+    },
+    "RENDEZVOUS": {
+     "targets": 10,
+     "decoys": 10,
+     "matched_targets": 10,
+     "recall": 1.0,
+     "alerts_on_injected": 12,
+     "true_alerts": 10,
+     "precision": 0.8333333333333334,
+     "decoys_flagged": 0,
+     "decoy_fpr": 0.0,
+     "unscored_alerts": 4262,
+     "latency_p50_ms": 3687000,
+     "latency_p95_ms": 3717000,
+     "latency_max_ms": 3717000,
+     "latency_floor_ms": 3600000
+    }
+   },
+   "run": {
+    "events": {
+     "DARK_GAP": 73,
+     "RENDEZVOUS": 4274,
+     "TELEPORT": 82
+    },
+    "positions": 1819101,
+    "vessels": 1186,
+    "vessel_hours": 6257.6,
+    "glitches_rejected": 0,
+    "late_fixes": 0,
+    "elapsed_s": 121.3,
+    "positions_per_s": 14994
+   }
+  },
+  {
+   "name": "rendezvous hysteresis off",
+   "detector": "RENDEZVOUS",
+   "flags": {
+    "rdv_hysteresis": false
+   },
+   "scores": {
+    "DARK_GAP": {
+     "targets": 20,
+     "decoys": 0,
+     "matched_targets": 20,
+     "recall": 1.0,
+     "alerts_on_injected": 20,
+     "true_alerts": 20,
+     "precision": 1.0,
+     "decoys_flagged": 0,
+     "decoy_fpr": null,
+     "unscored_alerts": 54,
+     "latency_p50_ms": 1860000,
+     "latency_p95_ms": 1860000,
+     "latency_max_ms": 1860000,
+     "latency_floor_ms": 1800000
+    },
+    "TELEPORT": {
+     "targets": 20,
+     "decoys": 20,
+     "matched_targets": 20,
+     "recall": 1.0,
+     "alerts_on_injected": 20,
+     "true_alerts": 20,
+     "precision": 1.0,
+     "decoys_flagged": 0,
+     "decoy_fpr": 0.0,
+     "unscored_alerts": 8,
+     "latency_p50_ms": 69000,
+     "latency_p95_ms": 88000,
+     "latency_max_ms": 90000,
+     "latency_floor_ms": 0
+    },
+    "RENDEZVOUS": {
+     "targets": 10,
+     "decoys": 10,
+     "matched_targets": 10,
+     "recall": 1.0,
+     "alerts_on_injected": 12,
+     "true_alerts": 10,
+     "precision": 0.8333333333333334,
+     "decoys_flagged": 0,
+     "decoy_fpr": 0.0,
+     "unscored_alerts": 4285,
+     "latency_p50_ms": 3687000,
+     "latency_p95_ms": 3717000,
+     "latency_max_ms": 3717000,
+     "latency_floor_ms": 3600000
+    }
+   },
+   "run": {
+    "events": {
+     "DARK_GAP": 74,
+     "RENDEZVOUS": 4297,
+     "TELEPORT": 28
+    },
+    "positions": 1819101,
+    "vessels": 1186,
+    "vessel_hours": 6257.6,
+    "glitches_rejected": 28,
+    "late_fixes": 0,
+    "elapsed_s": 142.7,
+    "positions_per_s": 12744
+   }
+  },
+  {
+   "name": "coverage mask off",
+   "detector": "DARK_GAP",
+   "skipped": "no coverage mask exists yet (scripts/build_coverage.py, DESIGN 6.2): the flag has nothing to switch, so there is nothing to measure"
+  }
+ ]
+}
