@@ -40,6 +40,18 @@ class Settings(BaseSettings):
     # event time, plus every fix an event refers to. Detection always sees every fix.
     sample_bucket_ms: int = Field(default=10_000, ge=1)
 
+    # Rendezvous (DESIGN §6.3). Trackers forward slow vessels' fixes; the stage joins them.
+    slow_interval_ms: int = Field(default=60_000, ge=1)  # per vessel, at most one sample per this
+    slow_max_sog_kn: float = Field(default=3.0, ge=0)
+    rdv_d_km: float = Field(default=0.5, gt=0)  # "close": within this, exact haversine
+    rdv_t_min_ms: int = Field(default=60 * 60_000, ge=1)  # continuous proximity before OPEN
+    rdv_tick_ms: int = Field(default=60_000, ge=1)
+    rdv_stale_ms: int = Field(default=5 * 60_000, ge=1)  # older samples do not join
+    rdv_close_stale_ms: int = Field(default=10 * 60_000, ge=1)  # silent this long: close
+    rdv_close_factor: float = Field(default=1.5, ge=1)  # hysteresis: leave at factor * d
+    rdv_close_ticks: int = Field(default=2, ge=1)
+    rdv_hysteresis: bool = True  # False = the ablation of §8
+
     # Spoof detector (DESIGN §6.1). Speeds in knots; a jump needs both distance and speed.
     spoof_min_jump_km: float = Field(default=1.0, ge=0)
     spoof_vmax_kn: float = Field(default=50.0, gt=0)

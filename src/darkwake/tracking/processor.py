@@ -64,6 +64,7 @@ from darkwake.domain.events import AnomalyEvent
 from darkwake.domain.models import PositionKind, PositionReport, StoredFix
 from darkwake.tracking.pipeline import Late, Output, ShardPipeline
 from darkwake.tracking.sampler import DEFAULT_BUCKET_MS, TrackSampler
+from darkwake.tracking.slow import DEFAULT_INTERVAL_MS, DEFAULT_MAX_SOG_KN, SlowSampler
 from darkwake.tracking.snapshot import SNAPSHOT_VERSION, Snapshot, SnapshotVersionError
 
 
@@ -73,8 +74,12 @@ class Effects:
 
     positions: list[StoredFix] = field(default_factory=list)
     events: list[AnomalyEvent] = field(default_factory=list)
+    # Accepted fixes of slow vessels, for the rendezvous stage (§6.3). Not database writes:
+    # they go to ``positions.slow``, so they are not part of ``bool(effects)``.
+    slow: list[PositionReport] = field(default_factory=list)
 
     def __bool__(self) -> bool:
+        """Is there anything to write to the database?"""
         return bool(self.positions or self.events)
 
 
@@ -95,6 +100,8 @@ class ProcessorConfig:
     spoof: SpoofConfig = field(default_factory=SpoofConfig)
     gap: GapConfig = field(default_factory=GapConfig)
     sample_bucket_ms: int = DEFAULT_BUCKET_MS  # D5: one stored fix per vessel per bucket
+    slow_interval_ms: int = DEFAULT_INTERVAL_MS  # §6.3: one forwarded sample per vessel per this
+    slow_max_sog_kn: float = DEFAULT_MAX_SOG_KN  # ... and only at or below this speed
 
 
 class ShardProcessor:
@@ -104,6 +111,7 @@ class ShardProcessor:
         self.spoof = SpoofDetector(config.spoof)
         self.gap = GapDetector(config.gap, coverage)
         self.sampler = TrackSampler(config.sample_bucket_ms)
+        self.slow = SlowSampler(config.slow_interval_ms, config.slow_max_sog_kn)
         self.stats = ProcessorStats()
 
     @property
@@ -141,6 +149,7 @@ class ShardProcessor:
             "spoof": self.spoof.snapshot(),
             "gap": self.gap.snapshot(),
             "sampler": self.sampler.snapshot(),
+            "slow": self.slow.snapshot(),
         }
 
     def restore(self, data: Snapshot) -> None:
@@ -150,6 +159,7 @@ class ShardProcessor:
         self.spoof.restore(data["spoof"])
         self.gap.restore(data["gap"])
         self.sampler.restore(data["sampler"])
+        self.slow.restore(data["slow"])
 
     # ------------------------------------------------------------------ internals
 
@@ -173,6 +183,8 @@ class ShardProcessor:
                     self._gap_output(g, out)
                 if self.sampler.admit(r):
                     self._store(r, PositionKind.SAMPLED, out)
+                if self.slow.admit(r):
+                    out.slow.append(r)
             case Teleport():
                 out.events.append(teleport_event(s, self.config.spoof))
                 for p in (s.from_fix, s.to_fix, s.confirm_fix):  # p1, p2, p3

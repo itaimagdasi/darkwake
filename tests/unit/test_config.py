@@ -78,3 +78,27 @@ def test_gap_settings_build_a_detector_config() -> None:
 def test_replay_bbox_is_read_from_json_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DARKWAKE_REPLAY_BBOX", "[7.5, 54.5, 13.0, 58.0]")
     assert Settings(_env_file=None).replay_bbox == (7.5, 54.5, 13.0, 58.0)
+
+
+def test_rendezvous_and_slow_settings_build_the_detector_configs() -> None:
+    from darkwake.detectors.rendezvous import RendezvousConfig
+    from darkwake.services.rendezvous import rendezvous_config
+    from darkwake.services.tracker import processor_config
+    from darkwake.tracking.processor import ProcessorConfig
+
+    s = Settings(_env_file=None)
+    assert rendezvous_config(s) == RendezvousConfig()
+    cfg = processor_config(s)
+    assert (cfg.slow_interval_ms, cfg.slow_max_sog_kn) == (
+        ProcessorConfig().slow_interval_ms,
+        ProcessorConfig().slow_max_sog_kn,
+    )
+
+
+def test_rendezvous_settings_can_be_overridden(monkeypatch: pytest.MonkeyPatch) -> None:
+    from darkwake.services.rendezvous import rendezvous_config
+
+    monkeypatch.setenv("DARKWAKE_RDV_T_MIN_MS", "120000")
+    monkeypatch.setenv("DARKWAKE_RDV_HYSTERESIS", "false")
+    cfg = rendezvous_config(Settings(_env_file=None))
+    assert (cfg.t_min_ms, cfg.use_hysteresis) == (120_000, False)

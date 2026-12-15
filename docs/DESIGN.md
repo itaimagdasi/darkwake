@@ -477,12 +477,14 @@ Each slice ends in something **runnable and tested**. "Own it" lists what you sh
 
 > **Where B3 stands after 3.2:** `bench/b3_spatial_join.py` compares naive and H3 (res 7, D = 500 m): 6.4 ms vs 277 ms at 1k, 170 ms vs 315 s at 20k (about 1,850×), H3 576 ms at 50k (naive skipped). The PostGIS `ST_DWithin` arm is deferred to 4.2.
 
+> **Where the rendezvous stage stands after 3.3:** done. Trackers forward accepted fixes with SOG <= 3 kn (1 per vessel per 60 s, tugs/pilots/SAR/tenders excluded) to `positions.slow`, followed by each shard's moved `W_k`; the stage (`darkwake rendezvous`, group `rdv`, `ckpt:rdv`, fenced by `epoch:rdv`) runs ticks only up to `min_k W_k`, once all K shards have reported. Pair state machine: CANDIDATE (dropped after 2 ticks absent) -> OPEN at 60 min -> CLOSE after 2 ticks beyond 1.5 D or 10 min of silence. `start_ts` = first tick of the run; `end_ts` = last tick both fresh samples were within 1.5 D; score = `min(1, duration / (4 * T_MIN))` (the design left it open). Anchors are written with each event. Not built: the port mask data (the `PortMask` hook exists, default none), trimming of `positions.slow`. Known hole: a fix held by Spoof reaches the stage after the watermark that passed it (counted as `late_samples`). Snapshot is now v3: older checkpoints are refused (replay). The full 6 h measurement is left to Phase 4.
+
 ### Phase 3 · Distribution, spatial join, live UI (week 3)
 | Slice | Deliverable | Done when | Own it |
 |-------|-------------|-----------|--------|
 | 3.1 ✅ | Leases + epoch fencing + XAUTOCLAIM takeover + deadletter; N trackers | chaos test: kill 1 of 2 → survivor takes shards; **event diff empty** | leases, fencing tokens, PEL |
 | 3.2 ✅ | `spatial_index.py`: naive + H3 join; Hypothesis equivalence test | property test passes; B3 script runs | H3, resolution choice, complexity |
-| 3.3 | Rendezvous stage: slow samples, global watermark, pair state machine with hysteresis | e2e on fixture with synthetic pair → one OPEN + one CLOSE | repartitioning, min-watermark, hysteresis |
+| 3.3 ✅ | Rendezvous stage: slow samples, global watermark, pair state machine with hysteresis | e2e on fixture with synthetic pair → one OPEN + one CLOSE | repartitioning, min-watermark, hysteresis |
 | 3.4 | `/events` (keyset) + `/ws/events` fan-out with bounded queues | slow-client test gets disconnected, others unaffected | WebSocket backpressure |
 | 3.5 | Thin UI (§7.2) | demo flow works at 100× | — (keep small) |
 

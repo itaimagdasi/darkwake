@@ -19,12 +19,14 @@ from darkwake.ingest.replay_clock import ReplayClock
 from darkwake.ingest.runner import run_ingest
 from darkwake.ingest.watermarks import WatermarkEmitter
 from darkwake.observability.logging import configure_logging
+from darkwake.services.rendezvous import rendezvous_config, run_rendezvous
 from darkwake.services.tracker import processor_config, run_tracker
 from darkwake.stream.consumer import ShardConsumer
 from darkwake.stream.events import EventPublisher
 from darkwake.stream.lease import LeaseStore
 from darkwake.stream.producer import ShardedProducer
 from darkwake.stream.sharding import raw_stream
+from darkwake.stream.slow import SLOW_GROUP, SLOW_STREAM, SlowPublisher
 
 
 def parse_speed(text: str) -> float | None:
@@ -95,6 +97,7 @@ async def track(until_idle: bool) -> int:
             stop_when_idle=until_idle,
             leases=LeaseStore(client, worker_id, settings.lease_ttl_ms),
             renew_ms=settings.lease_renew_ms,
+            slow_publisher=SlowPublisher(client),
         )
     finally:
         await engine.dispose()
@@ -114,6 +117,46 @@ async def track(until_idle: bool) -> int:
     return 0
 
 
+async def rendezvous(until_idle: bool) -> int:
+    settings = get_settings()
+    configure_logging(settings.log_level, settings.log_format)
+    client = aioredis.Redis.from_url(str(settings.redis_url))
+    engine = make_engine(str(settings.database_url))
+    consumer = ShardConsumer(
+        client,
+        [SLOW_STREAM],
+        consumer=f"rdv-{socket.gethostname()}-{os.getpid()}",
+        group=SLOW_GROUP,
+        count=settings.tracker_read_count,
+        block_ms=settings.tracker_block_ms,
+        max_deliveries=settings.max_deliveries,
+    )
+    started = time.perf_counter()
+    try:
+        stats = await run_rendezvous(
+            consumer,
+            engine,
+            settings.shard_count,
+            rendezvous_config(settings),
+            publisher=EventPublisher(client),
+            stop_when_idle=until_idle,
+        )
+    finally:
+        await engine.dispose()
+        await client.aclose()
+    elapsed = time.perf_counter() - started
+    events = ", ".join(f"{k}={n}" for k, n in sorted(stats.by_type.items()))
+    print(
+        f"rendezvous: {stats.entries:,} entries ({stats.samples:,} samples, "
+        f"{stats.watermarks:,} watermarks) in {stats.batches:,} batches in {elapsed:.1f}s; "
+        f"dead-lettered {stats.deadlettered}, skipped {stats.skipped}, "
+        f"claimed {stats.claimed}; events: {events or 'none'}; "
+        f"restored {stats.restored}, {stats.checkpoints:,} checkpoints "
+        f"({stats.checkpoint_bytes / 1e6:,.1f} MB)"
+    )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="darkwake")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -128,12 +171,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="treat the input as finite: when the streams are drained, flush buffers and exit",
     )
+    rdv = sub.add_parser("rendezvous", help="join slow vessels' samples into rendezvous events")
+    rdv.add_argument(
+        "--until-idle",
+        action="store_true",
+        help="treat the input as finite: exit when positions.slow is drained",
+    )
     sub.add_parser("api", help="serve the HTTP API")
     args = parser.parse_args(argv)
     if args.command == "api":
         return serve_api()
     if args.command == "track":
         return asyncio.run(track(args.until_idle))
+    if args.command == "rendezvous":
+        return asyncio.run(rendezvous(args.until_idle))
     return ingest(args.path, args.speed)
 
 

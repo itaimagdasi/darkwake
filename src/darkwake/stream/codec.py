@@ -151,3 +151,53 @@ def decode_event(payload: bytes) -> EventNotice:
         lat=data["lat"],
         lon=data["lon"],
     )
+
+
+# ------------------------------------------------------------------ positions.slow (DESIGN §3.2)
+
+
+@dataclass(frozen=True, slots=True)
+class ShardWatermark:
+    """A tracker's claim on ``positions.slow``: shard ``shard`` has sent every slow sample
+    with event time ``<= ts_ms`` (its ``W_k``, §3.4). Always follows the samples it covers."""
+
+    shard: int
+    ts_ms: int
+
+
+def encode_slow_sample(report: PositionReport) -> bytes:
+    """A slow vessel's fix, repartitioned for the rendezvous stage.
+
+    Same fields as a ``pos`` message minus ``ingest_ms`` (latency is measured at the
+    trackers), under its own ``type`` so a shard consumer can never mistake one for the other.
+    """
+    return orjson.dumps(
+        {
+            "v": SCHEMA_VERSION,
+            "type": "slow",
+            "mmsi": report.mmsi,
+            "ts": report.ts_ms,
+            "lat": report.lat,
+            "lon": report.lon,
+            "sog": report.sog_kn,
+            "cog": report.cog_deg,
+            "hdg": report.heading_deg,
+            "nav": int(report.nav_status),
+            "ship": report.ship_category.value,
+            "src": report.source,
+        }
+    )
+
+
+def encode_shard_watermark(shard: int, ts_ms: int) -> bytes:
+    return orjson.dumps({"v": SCHEMA_VERSION, "type": "wm", "shard": shard, "ts": ts_ms})
+
+
+def decode_slow_message(payload: bytes) -> PositionReport | ShardWatermark:
+    """Decode either kind of entry that ``positions.slow`` carries."""
+    data: dict[str, Any] = orjson.loads(payload)
+    if data.get("v") == SCHEMA_VERSION and data.get("type") == "wm" and "shard" in data:
+        return ShardWatermark(shard=int(data["shard"]), ts_ms=int(data["ts"]))
+    if data.get("v") == SCHEMA_VERSION and data.get("type") == "slow":
+        return _position_from(data | {"type": "pos", "ingest_ms": 0})[0]
+    raise UnsupportedPayloadError(f"v={data.get('v')!r} type={data.get('type')!r}")

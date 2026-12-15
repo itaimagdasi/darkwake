@@ -28,7 +28,7 @@ type Snapshot = Any
 
 # Bump when the layout changes. A checkpoint with another version is refused rather than
 # misread: the fix is a replay from the stream, which is always possible (P3).
-SNAPSHOT_VERSION = 2  # 2: + per-vessel last stored bucket (D5 sampler)
+SNAPSHOT_VERSION = 3  # 2: + per-vessel last stored bucket (D5 sampler); 3: + slow sampler
 
 
 class SnapshotVersionError(ValueError):

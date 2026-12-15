@@ -19,6 +19,9 @@ Per batch, in this order (the order *is* the correctness argument, §5.2):
     3. publish          event notices to the ``events`` stream (at-least-once, keyed by id)
     4. checkpoint+XACK  one Lua script per shard: epoch check, SET checkpoint, XACK
 
+Between 3 and 4 the slow samples (and each shard's moved watermark) also go to
+``positions.slow`` for the rendezvous stage (§6.3), with the same at-least-once argument.
+
 Crash before 2: nothing written, entries still pending, state rebuilt from the checkpoint.
 Crash between 2 and 4: rows are in, entries still pending -> re-delivered -> re-processed
 from the *old* checkpoint -> the same fixes and events -> ``ON CONFLICT`` / ``WHERE status
@@ -61,6 +64,7 @@ from darkwake.stream.consumer import Entry, ShardConsumer
 from darkwake.stream.events import EventPublisher
 from darkwake.stream.lease import LeaseStore, fair_share
 from darkwake.stream.sharding import stream_shard
+from darkwake.stream.slow import SlowPublisher
 from darkwake.tracking.processor import Effects, ProcessorConfig, ShardProcessor
 
 type PositionSink = Callable[[AsyncConnection, Sequence[StoredFix]], Awaitable[int]]
@@ -77,6 +81,8 @@ def processor_config(settings: Settings) -> ProcessorConfig:
         allowed_lateness_ms=settings.allowed_lateness_ms,
         dedupe_window=settings.dedupe_window,
         sample_bucket_ms=settings.sample_bucket_ms,
+        slow_interval_ms=settings.slow_interval_ms,
+        slow_max_sog_kn=settings.slow_max_sog_kn,
         spoof=SpoofConfig(
             min_jump_km=settings.spoof_min_jump_km,
             vmax_kn=settings.spoof_vmax_kn,
@@ -118,6 +124,8 @@ class TrackerStats:
     checkpoints: int = 0
     checkpoint_bytes: int = 0
     events_by_type: dict[str, int] = field(default_factory=dict)
+    slow_samples: int = 0  # forwarded to positions.slow
+    slow_watermarks: int = 0  # W_k advances forwarded to positions.slow
 
 
 @dataclass
@@ -128,6 +136,7 @@ class _Shard:
     processor: ShardProcessor
     last_id: str | None = None
     last_key: tuple[int, int] | None = None  # parsed ``last_id``, compared per entry
+    forwarded_wm: int | None = None  # newest W_k sent to positions.slow (not checkpointed)
 
     def advance(self, entry_id: str) -> bool:
         """Move ``last_id`` to ``entry_id``; False if the entry is already in the state."""
@@ -149,12 +158,14 @@ class Tracker:
         sink: PositionSink = insert_positions,
         leases: LeaseStore | None = None,
         renew_ms: int = 5000,
+        slow_publisher: SlowPublisher | None = None,
     ) -> None:
         self._consumer = consumer
         self._engine = engine
         self._checkpoints = checkpoints
         self._factory = processor_factory
         self._publisher = publisher
+        self._slow_publisher = slow_publisher
         self._sink = sink
         self._leases = leases
         self._renew_s = renew_ms / 1000
@@ -315,6 +326,21 @@ class Tracker:
         else:
             shard.processor.on_position(decoded[0], effects)
 
+    async def _forward_slow(self, effects: Effects, shards: Sequence[_Shard]) -> None:
+        """Send the slow samples, then each moved ``W_k`` (after the samples it covers)."""
+        if self._slow_publisher is None:
+            return
+        moved: list[tuple[_Shard, int]] = []
+        for shard in shards:
+            w = shard.processor.watermark_ms
+            if w is not None and (shard.forwarded_wm is None or w > shard.forwarded_wm):
+                moved.append((shard, w))
+        await self._slow_publisher.publish(effects.slow, [(s.shard, w) for s, w in moved])
+        for shard, w in moved:
+            shard.forwarded_wm = w
+        self.stats.slow_samples += len(effects.slow)
+        self.stats.slow_watermarks += len(moved)
+
     async def _commit(
         self, effects: Effects, shards: Sequence[_Shard], to_ack: dict[str, list[str]]
     ) -> None:
@@ -340,6 +366,7 @@ class Tracker:
             )
         if self._publisher is not None:
             await self._publisher.publish(effects.events)  # after COMMIT, before XACK
+        await self._forward_slow(effects, shards)
         for shard in shards:
             checkpoint = Checkpoint(shard.epoch, shard.last_id, shard.processor.snapshot())
             try:
@@ -363,6 +390,7 @@ async def run_tracker(
     stop_when_idle: bool = False,
     leases: LeaseStore | None = None,
     renew_ms: int = 5000,
+    slow_publisher: SlowPublisher | None = None,
 ) -> TrackerStats:
     """Wire a :class:`Tracker` with checkpoints on the consumer's own Redis and group."""
     cfg = config or ProcessorConfig()
@@ -375,6 +403,7 @@ async def run_tracker(
         sink,
         leases,
         renew_ms,
+        slow_publisher,
     )
     stats = await tracker.run(stop_when_idle)
     if stop_when_idle:  # a finite input is done: hand the shards back (a crash never gets here)

@@ -130,3 +130,52 @@ class CheckpointStore:
             raise FencedError(f"shard {shard}: epoch {epoch} is no longer current")
         self.bytes_written += len(payload)
         return int(result)
+
+
+RENDEZVOUS_EPOCH_KEY = "epoch:rdv"
+RENDEZVOUS_CHECKPOINT_KEY = "ckpt:rdv"
+
+
+class StageCheckpointStore:
+    """Checkpoint + XACK for a single-instance stage (the rendezvous stage, D4, §5.2).
+
+    The same Lua script and the same atomicity argument as :class:`CheckpointStore`, with
+    one key set instead of one per shard. Single instance, so no lease: starting a second
+    instance bumps the epoch, which fences the first (its next commit raises
+    :class:`FencedError` and it must stop). Running two at once is a deployment mistake;
+    the fence makes it fail loudly instead of corrupting state.
+    """
+
+    def __init__(
+        self,
+        client: aioredis.Redis,
+        group: str,
+        stream: str,
+        epoch: str = RENDEZVOUS_EPOCH_KEY,
+        checkpoint: str = RENDEZVOUS_CHECKPOINT_KEY,
+    ) -> None:
+        self._client = client
+        self._group = group
+        self._stream = stream
+        self._epoch_key = epoch
+        self._checkpoint_key = checkpoint
+        self._commit = client.register_script(_COMMIT_LUA)
+        self.bytes_written = 0
+
+    async def acquire(self) -> int:
+        return int(await self._client.incr(self._epoch_key))
+
+    async def load(self) -> Checkpoint | None:
+        payload = await self._client.get(self._checkpoint_key)
+        return None if payload is None else decode_checkpoint(payload)
+
+    async def commit(self, epoch: int, checkpoint: Checkpoint, entry_ids: Sequence[str]) -> int:
+        payload = encode_checkpoint(checkpoint)
+        result = await self._commit(
+            keys=[self._epoch_key, self._checkpoint_key, self._stream],
+            args=[epoch, payload, self._group, *entry_ids],
+        )
+        if int(result) < 0:
+            raise FencedError(f"{self._stream}: epoch {epoch} is no longer current")
+        self.bytes_written += len(payload)
+        return int(result)
