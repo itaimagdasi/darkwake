@@ -15,6 +15,19 @@ docker compose up -d --wait postgres redis
 uv run alembic upgrade head               # apply migrations
 ```
 
+## Data
+
+AIS data © [Danish Maritime Authority](https://www.dma.dk/safety-at-sea/navigational-information/ais-data),
+free historical downloads. Raw dumps are never committed; fetch and slice them with:
+
+```bash
+uv run python -m darkwake.tools.prepare_dma download 2026-12-10      # → data/raw/ (gitignored)
+uv run python -m darkwake.tools.prepare_dma slice --help
+```
+
+Source, terms, timezone verification and measured data quirks: [docs/data.md](docs/data.md).
+Only the 5k-row test fixture `tests/fixtures/mini.csv` is in the repo.
+
 ## Checks (the same commands CI runs)
 
 ```bash

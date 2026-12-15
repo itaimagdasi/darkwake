@@ -50,13 +50,14 @@ All Python services ship as **one image** with different entrypoints (`darkwake 
 
 ## 2. Data source: DMA historical AIS (primary path)
 
-- **Source:** Danish Maritime Authority daily AIS dumps (`aisdk-YYYY-MM-DD.zip`, CSV). *Phase 0 task: confirm the current URL, licence/terms of use, timestamp timezone and exact column names before parsing.*
+- **Source:** Danish Maritime Authority daily AIS dumps (`aisdk-YYYY-MM-DD.zip`, one CSV inside, ~600 MB zipped / ~3 GB / ~16 M rows per day). **Verified in Phase 0: URL, terms, timezone (UTC), columns and quirks are documented in [data.md](data.md).**
 - **Fields we use:** `Timestamp, Type of mobile, MMSI, Latitude, Longitude, Navigational status, SOG, COG, Heading, IMO, Callsign, Name, Ship type, Length, Data source type`.
+- **Text labels → ITU codes (adapter rule):** DMA writes *Navigational status* and *Ship type* as **text** (`"At anchor"`, `"HSC"`, `"Tug"`), not as AIS numeric codes. The DMA adapter (Phase 1.1) maps them to the ITU-R M.1371 codes, so the domain model and the detector specs (§6) stay source-agnostic. aisstream.io, for example, sends the codes. Unknown labels map to "not available", and the mapping table is unit-tested.
 - **Working set (keeps it laptop-sized and reproducible):**
   - **Region:** Danish straits / Skagerrak–Kattegat bounding box. This is a busy chokepoint with real anchorage and bunkering activity off Skagen, so it contains *natural* rendezvous candidates, not only injected ones.
   - **Window:** a 6-hour slice of a single day (config). Full days are millions of rows; benchmarks scale the window up.
   - **Committed test fixture:** `tests/fixtures/mini.csv` (~5k rows, a few vessels, hand-picked), used by unit, integration and CI tests.
-- **Prep script** `scripts/prepare_dma.py`: download → filter by bbox/window → **sort by timestamp** → write `data/replay/<name>.csv`. The replay input is pre-sorted. Lateness and disorder are then *injected on purpose* (see §8) instead of being an accident of the file.
+- **Prep tool** `python -m darkwake.tools.prepare_dma` (in `src/` so it is type-checked and unit-tested): `download` → `slice` by window/bbox/MMSI → write `data/replay/<name>.csv`. DMA files are **already sorted** (measured: zero backward steps in 16 M rows), so the tool **verifies** order and fails on unsorted input instead of re-sorting in memory. Rows are kept raw: duplicates, base stations and invalid positions included. Lateness and disorder are *injected on purpose* (see §8) instead of being an accident of the file.
 
 ---
 
@@ -390,7 +391,7 @@ darkwake/
 ├── Dockerfile                  # multi-stage, single image, non-root user
 ├── alembic.ini · migrations/   # Alembic (not ./alembic: it would shadow the alembic package)
 ├── .github/workflows/ci.yml
-├── scripts/                    # prepare_dma.py, build_coverage.py
+├── scripts/                    # one-off scripts (build_coverage.py)
 ├── src/darkwake/
 │   ├── config.py               # pydantic-settings: every threshold & knob
 │   ├── cli.py                  # entrypoints: ingest | track | rendezvous | api | eval
@@ -404,7 +405,8 @@ darkwake/
 │   ├── services/               # SHELL wiring: tracker.py, rendezvous.py
 │   ├── db/                     # tables.py, repo.py, session.py
 │   ├── api/                    # app.py, routes/, ws.py, schemas.py
-│   └── eval/                   # inject.py, score.py
+│   ├── eval/                   # inject.py, score.py
+│   └── tools/                  # prepare_dma.py (download + slice DMA dumps)
 ├── tests/
 │   ├── unit/                   # pure modules; table-driven + Hypothesis
 │   ├── integration/            # against the docker compose services (same as CI)
