@@ -40,6 +40,23 @@ jobs:
       - run: uv sync --locked
       - run: uv run pytest tests/unit
 
+  # Slice 3.5: the UI type-checks, its logic tests pass and it builds.
+  ui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
   # Slice 1.5: the single image builds, every service starts, and a replayed fixture comes out
   # of the API.
   stack:
@@ -58,6 +75,10 @@ jobs:
           done
           docker compose logs
           exit 1
+      - name: UI is served and proxies the API (same origin, /api)
+        run: |
+          curl -sf http://127.0.0.1:8080/ | grep -q DarkWake
+          curl -sf "http://127.0.0.1:8080/api/vessels?bbox=9,54,13,58" | grep -q as_of
       - name: Tear down
         if: always()
         run: docker compose down -v

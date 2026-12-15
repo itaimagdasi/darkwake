@@ -40,7 +40,7 @@ class EventOut(BaseModel):
     """One anomaly, as the REST list and the WebSocket both describe it.
 
     ``lat``/``lon`` is the representative point (the event's point, or the end of its line);
-    the full geometry and evidence stay in the database until ``/events/{id}`` exists.
+    the full geometry and evidence come from ``GET /events/{id}``.
     """
 
     id: UUID
@@ -89,3 +89,26 @@ def event_message_from_notice(notice: EventNotice) -> EventMessage:
         lat=notice.lat,
         lon=notice.lon,
     )
+
+
+class EventDetail(EventOut):
+    """``GET /events/{id}``: the event plus what the map needs to draw it."""
+
+    geometry: dict[str, object]  # GeoJSON of the stored geometry (point, or line from -> to)
+    hex: dict[str, object] | None  # GeoJSON Polygon of the H3 cell (rendezvous only)
+    details: dict[str, object]
+
+
+class VesselOut(BaseModel):
+    mmsi: int
+    ts: datetime
+    lat: float
+    lon: float
+    sog_kn: float | None
+    cog_deg: float | None
+
+
+class VesselsResponse(BaseModel):
+    as_of: datetime | None  # event time of the newest fix anywhere: the replay clock
+    vessels: list[VesselOut]
+    truncated: bool  # more vessels matched than the response cap

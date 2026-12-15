@@ -8,7 +8,7 @@ import redis.asyncio as aioredis
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from darkwake.api import events, health, tracks, ws
+from darkwake.api import events, health, tracks, vessels, ws
 from darkwake.api.feed import EventFeed
 from darkwake.api.hub import EventHub
 from darkwake.api.middleware import AccessLogMiddleware
@@ -44,6 +44,7 @@ def create_app(
 
     app.add_middleware(AccessLogMiddleware)
     app.include_router(health.router)
+    app.include_router(vessels.router)
     app.include_router(tracks.router)
     app.include_router(events.router)
     app.include_router(ws.router)

@@ -108,3 +108,12 @@ def h3_pairs(
                         found.append(pair)
     found.sort()
     return found
+
+
+def cell_boundary(lat: float, lon: float, res: int = RENDEZVOUS_RES) -> list[tuple[float, float]]:
+    """The H3 cell containing the point, as a closed ring of ``(lon, lat)`` (GeoJSON order).
+
+    For display: the API hands the ring to the map, so the UI needs no H3 library.
+    """
+    ring = [(lng, la) for la, lng in h3.cell_to_boundary(h3.latlng_to_cell(lat, lon, res))]
+    return [*ring, ring[0]]

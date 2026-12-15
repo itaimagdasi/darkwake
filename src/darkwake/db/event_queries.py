@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+import orjson
 from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -111,3 +112,30 @@ async def fetch_events(
     """
     result = await conn.execute(text(sql), params)
     return [_to_row(r) for r in result]
+
+
+@dataclass(frozen=True, slots=True)
+class EventDetailRow:
+    event: EventRow
+    geometry: dict[str, Any]  # GeoJSON of the stored geometry (point, or line from -> to)
+    details: dict[str, Any]  # what the detector recorded when it raised the event
+
+
+async def fetch_event(conn: AsyncConnection, event_id: uuid.UUID) -> EventDetailRow | None:
+    row = (
+        await conn.execute(
+            text(
+                f"""
+                SELECT id, type::text AS type, status::text AS status, mmsi, other_mmsi,
+                       start_ts, end_ts, score,
+                       ST_Y({_POINT}) AS lat, ST_X({_POINT}) AS lon,
+                       ST_AsGeoJSON(g) AS geometry, details
+                FROM (SELECT *, geom::geometry AS g FROM anomaly_events WHERE id = :id) e
+                """
+            ),
+            {"id": event_id},
+        )
+    ).one_or_none()
+    if row is None:
+        return None
+    return EventDetailRow(_to_row(row), orjson.loads(row.geometry), dict(row.details))

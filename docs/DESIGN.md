@@ -483,6 +483,9 @@ Each slice ends in something **runnable and tested**. "Own it" lists what you sh
 
 > **Where the live feed stands after 3.4:** done. `GET /events` filters by type, status, bbox and `[from, to)` and pages on `(start_ts DESC, id DESC)` with an opaque cursor (checked: the keyset predicate is answered from `anomaly_events_start_id`, no sort). `/ws/events` sends the latest `ws_snapshot_size` (50) events from Postgres oldest first (`op: "snapshot"`), then live `open`/`close` frames. One feed task per API process reads `events` with plain `XREAD` from the newest id and drops repeated `(id, op)` notices; the hub gives each client a bounded queue (`ws_queue_size`, 100), and `publish` never waits: a client whose queue is full is dropped. Delivery is at-least-once, clients upsert by `id`. The handler subscribes *before* reading the snapshot and skips queued frames the snapshot already covers, so a view never rolls back. Not built: `/events/{id}`, `/vessels`, `/stats`. Caveat: a client that has stopped reading entirely sees the connection torn down (1006), not 1013, because a close frame cannot follow a half-written frame; one that is merely slow gets 1013. New dependency: `websockets` (uvicorn has no WebSocket backend without it).
 
+
+> **Where the UI stands after 3.5:** done. `ui/` is Vite + React + TypeScript + `maplibre-gl` (v6; the bundler must hand it a worker URL), one screen, no state library, served by unprivileged nginx in the `ui` compose service (`http://127.0.0.1:8080`), which also proxies `/api/*` (WebSocket included) to the API, so the browser needs no CORS and no API URL. Header: replay clock (newest fix's event time), speed (event-seconds per wall-second between polls) and alerts/min (live `open` frames in the last minute, wall time). Map: grey vessel dots polled every 2 s from the new `GET /vessels?bbox=` (red while an OPEN event involves them), anomaly markers by type, and on selection the event's geometry, the H3 hexagon and both vessels' tracks, from the new `GET /events/{id}`. The hexagon boundary is computed server-side (`spatial_index.cell_boundary`, the stage's own resolution 7), so the UI has no H3 dependency. `/vessels` treats "now" as the newest fix in the table, not the wall clock, and shows vessels whose last fix is within `vessels_window_s` (900 s) of it; migration 0005 adds a btree on `positions(ts)` so `max(ts)` is an index probe. Basemap: Carto dark-matter style (no key; terms to be confirmed, D9), falling back to a plain dark background offline. Not built: `/stats` (the header derives its numbers client-side), related tracks inside `/events/{id}`. Caveat: the replay clock is the newest fix in the database, so on a database that already holds later data from an earlier run it does not move; start a demo from an empty one.
+
 ### Phase 3 · Distribution, spatial join, live UI (week 3)
 | Slice | Deliverable | Done when | Own it |
 |-------|-------------|-----------|--------|
@@ -490,7 +493,7 @@ Each slice ends in something **runnable and tested**. "Own it" lists what you sh
 | 3.2 ✅ | `spatial_index.py`: naive + H3 join; Hypothesis equivalence test | property test passes; B3 script runs | H3, resolution choice, complexity |
 | 3.3 ✅ | Rendezvous stage: slow samples, global watermark, pair state machine with hysteresis | e2e on fixture with synthetic pair → one OPEN + one CLOSE | repartitioning, min-watermark, hysteresis |
 | 3.4 ✅ | `/events` (keyset) + `/ws/events` fan-out with bounded queues | slow-client test gets disconnected, others unaffected | WebSocket backpressure |
-| 3.5 | Thin UI (§7.2) | demo flow works at 100× | — (keep small) |
+| 3.5 ✅ | Thin UI (§7.2) | demo flow works at 100× | — (keep small) |
 
 ### Phase 4 · Proof & polish (week 4)
 | Slice | Deliverable | Done when |

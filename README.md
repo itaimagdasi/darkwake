@@ -18,8 +18,9 @@ uv run alembic upgrade head               # apply migrations
 ## Run the whole stack
 
 ```bash
-docker compose up -d --build --wait            # postgres, redis, migrate, tracker, rendezvous, api
+docker compose up -d --build --wait            # postgres, redis, migrate, tracker, rendezvous, api, ui
 docker compose run --rm ingestor               # replay tests/fixtures/mini.csv at 100x
+# then open http://127.0.0.1:8080 for the live map
 curl http://127.0.0.1:8000/vessels/219017081/track
 docker compose up -d --scale tracker=3         # more trackers; shards move by lease
 ```

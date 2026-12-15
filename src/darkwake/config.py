@@ -105,6 +105,11 @@ class Settings(BaseSettings):
     ws_close_timeout_s: float = Field(default=1.0, gt=0)  # how long a close frame may take
     events_max_limit: int = Field(default=200, ge=1)  # page size cap for GET /events
     events_default_limit: int = Field(default=50, ge=1)
+    # GET /vessels: a vessel stays on the map while its last fix is this recent, in event time
+    # relative to the newest fix anywhere. A ship that goes dark drops off the map and its
+    # alert takes over.
+    vessels_window_s: float = Field(default=900.0, gt=0)
+    vessels_max: int = Field(default=5000, ge=1)  # hard cap on one response
 
     @model_validator(mode="after")
     def _renew_before_expiry(self) -> Self:

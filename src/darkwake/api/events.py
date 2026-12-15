@@ -9,8 +9,9 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from darkwake.api.schemas import EventPage, event_out
-from darkwake.db.event_queries import EventFilter, fetch_events
+from darkwake.api.schemas import EventDetail, EventPage, event_out
+from darkwake.db.event_queries import EventFilter, fetch_event, fetch_events
+from darkwake.detectors.spatial_index import cell_boundary
 from darkwake.domain.events import AnomalyStatus, AnomalyType
 
 router = APIRouter(prefix="/events", tags=["events"])
@@ -84,4 +85,27 @@ async def list_events(
     return EventPage(
         items=[event_out(r) for r in page],
         next_cursor=encode_cursor(page[-1].start_ts, page[-1].id) if more else None,
+    )
+
+
+@router.get(
+    "/{event_id}",
+    response_model=EventDetail,
+    responses={404: {"description": "no such event"}},
+)
+async def get_event(request: Request, event_id: uuid.UUID) -> EventDetail:
+    """One event with its geometry, the detector's evidence, and (rendezvous) the H3 cell."""
+    engine: AsyncEngine = request.app.state.engine
+    async with engine.connect() as conn:
+        found = await fetch_event(conn, event_id)
+    if found is None:
+        raise HTTPException(404, "no such event")
+    out = event_out(found.event)
+    hexagon: dict[str, object] | None = None
+    if found.event.type is AnomalyType.RENDEZVOUS:
+        # The stage's own resolution, so the cell drawn is the cell the join used.
+        ring = cell_boundary(found.event.lat, found.event.lon)
+        hexagon = {"type": "Polygon", "coordinates": [[list(p) for p in ring]]}
+    return EventDetail(
+        **out.model_dump(), geometry=found.geometry, hex=hexagon, details=found.details
     )
