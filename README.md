@@ -1,31 +1,78 @@
 # DarkWake
 
 Deterministic, replayable stream processing over public AIS ship-tracking data. It detects
-vessels **going dark**, **position spoofing / teleports**, and **ship-to-ship rendezvous**.
+vessels **going dark**, **position spoofing / teleports**, and **ship-to-ship rendezvous**, and
+reports measured precision, recall, throughput and crash-recovery behaviour (tables below,
+generated from `bench/results`).
 
-> **Status:** Phase 3 (distribution, live feed). Design: [docs/DESIGN.md](docs/DESIGN.md).
+> **Status:** v1 complete (phases 0 to 4.3). The optional live adapter (slice 4.4) is not built.
+> Design: [docs/DESIGN.md](docs/DESIGN.md). Decisions: [docs/adr/](docs/adr/README.md).
 
-## Quickstart (dev)
+## Run the demo (3 commands)
 
-Requires Docker and [uv](https://docs.astral.sh/uv/).
+Requires Docker only.
 
 ```bash
-uv sync                                   # create .venv with Python 3.12 + all deps (locked)
+docker compose up -d --build --wait     # postgres, redis, migrations, trackers, rendezvous, api, ui
+docker compose run --rm ingestor        # replay the 5k-row fixture at 100x
+# open http://127.0.0.1:8080            # live map; the API is at http://127.0.0.1:8000
+```
+
+Replay a bigger file with `REPLAY_FILE=data/replay/x.csv REPLAY_SPEED=max docker compose run --rm ingestor`
+(see [Data](#data)). More trackers: `docker compose up -d --scale tracker=3`; shards move by lease.
+Start a demo from an empty database: the map clock follows the newest fix stored.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  CSV[DMA daily CSV] --> ING[ingestor<br/>replay clock, stateless]
+  ING -->|crc32 mmsi % K| RAW[(ais.raw:0..K-1<br/>Redis Streams)]
+  RAW --> TRK[tracker workers x N<br/>dedupe, reorder, Spoof, Gap]
+  TRK --> PG[(PostGIS<br/>positions, anomaly_events)]
+  TRK -->|slow samples + watermarks| SLOW[(positions.slow)]
+  SLOW --> RDV[rendezvous stage<br/>min watermark, H3 join]
+  RDV --> PG
+  TRK --> EV[(events)]
+  RDV --> EV
+  EV --> API[FastAPI<br/>REST + WebSocket]
+  PG --> API
+  API --> UI[React + MapLibre]
+  LEASE[(Redis leases, epochs,<br/>checkpoints)] <--> TRK
+```
+
+Five rules decide the trade-offs: event time only; pure detectors in a thin I/O shell;
+determinism; at-least-once delivery with idempotent writes; partition by the key the computation
+needs (vessel for per-vessel detectors, space for pairs). Rationale in [docs/adr/](docs/adr/README.md).
+
+## Results at a glance
+
+Full tables are under [Benchmarks](#benchmarks) (laptop, Postgres and Redis on the same machine).
+
+- **Detection (B5, seed 42, 6 h replay):** recall 100% on gaps, teleports and rendezvous. Spoof
+  confirmation matters: without it teleport precision falls from 100% to 33%.
+- **Crash recovery (B4):** 5 of 5 tracker kills leave an empty event-set diff against the clean run.
+- **Throughput (B1):** 5.9k, 10.9k and 18.4k entries/s with 1, 2 and 4 trackers.
+- **Spatial join (B3):** H3 is about 1,100x faster than the naive join at 20k vessels.
+
+## Development
+
+```bash
+uv sync                                   # .venv with Python 3.12 and locked deps
 docker compose up -d --wait postgres redis
-uv run alembic upgrade head               # apply migrations
+uv run alembic upgrade head
 ```
 
-## Run the whole stack
+Checks (the same commands CI runs):
 
 ```bash
-docker compose up -d --build --wait            # postgres, redis, migrate, tracker, rendezvous, api, ui
-docker compose run --rm ingestor               # replay tests/fixtures/mini.csv at 100x
-# then open http://127.0.0.1:8080 for the live map
-curl http://127.0.0.1:8000/vessels/219017081/track
-docker compose up -d --scale tracker=3         # more trackers; shards move by lease
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy
+uv run pytest                      # unit tests, no services needed
+uv run pytest tests/integration    # needs the compose services and migrations
+uv run darkwake eval readme --check
 ```
-
-Replay another file with `REPLAY_FILE=data/replay/x.csv REPLAY_SPEED=max docker compose run --rm ingestor`.
 
 ## Data
 
@@ -33,28 +80,18 @@ AIS data © [Danish Maritime Authority](https://www.dma.dk/safety-at-sea/navigat
 free historical downloads. Raw dumps are never committed; fetch and slice them with:
 
 ```bash
-uv run python -m darkwake.tools.prepare_dma download 2026-12-10      # → data/raw/ (gitignored)
+uv run python -m darkwake.tools.prepare_dma download 2026-12-10      # -> data/raw/ (gitignored)
 uv run python -m darkwake.tools.prepare_dma slice --help
 ```
 
 Source, terms, timezone verification and measured data quirks: [docs/data.md](docs/data.md).
 Only the 5k-row test fixture `tests/fixtures/mini.csv` is in the repo.
 
-## Checks (the same commands CI runs)
-
-```bash
-uv run ruff check .            # lint
-uv run ruff format --check .   # formatting
-uv run mypy                    # strict type-check of src/ and tests/
-uv run pytest                  # unit tests (no services needed)
-uv run pytest tests/integration   # needs the compose services + migrations
-```
-
 ## Metrics and dashboards
 
-Every service exposes Prometheus metrics: the API on `GET /metrics`, trackers and the
-rendezvous stage on `DARKWAKE_METRICS_PORT` (9100 in compose, container network only).
-An optional profile adds Prometheus and a provisioned Grafana dashboard:
+Every service exposes Prometheus metrics: the API on `GET /metrics`, trackers and the rendezvous
+stage on `DARKWAKE_METRICS_PORT` (9100 in compose, container network only). An optional profile
+adds Prometheus and a provisioned Grafana dashboard:
 
 ```bash
 docker compose --profile observability up -d     # Prometheus :9090, Grafana :3000 (loopback only)
@@ -159,3 +196,19 @@ _Kill = process kill (SIGKILL on Linux, TerminateProcess on Windows) of one of t
 | TELEPORT | 8 | 1.29 |
 
 <!-- bench:end -->
+
+## Trade-offs and known limits
+
+- **Redis Streams, not Kafka:** one small dependency, but no replication and no native partitions
+  ([ADR 0001](docs/adr/0001-redis-streams-over-kafka.md)). K is fixed per dataset; changing it means replay.
+- **Failover floor:** takeover waits for the 15 s lease TTL (12 to 18 s measured).
+- **Latency vs. completeness:** `ALLOWED_LATENESS` buys correct ordering at the cost of alert latency (B2).
+- **Rendezvous precision:** there is no port mask, so quayside and anchorage pairs dominate the clean
+  baseline (4,280 alerts, 689 per 1,000 vessel-hours). The 10/12 injected precision is the honest number.
+- **Evaluation gaps:** the coverage-mask ablation is not measured (no mask exists), the 30-per-detector
+  manual review sample is not labelled, and the hysteresis ablation shows no effect on the injected
+  data (targets sit at 200 to 400 m).
+- **Benchmark scope:** one laptop; B1 and B4 use the first 600k and 400k rows; B4 kills a process rather
+  than running `docker kill`. See the notes under each table.
+- **Not built:** live `aisstream.io` adapter (4.4), `/stats`, vessel enrichment, horizontal scaling of the
+  rendezvous stage, basemap terms check (Carto dark, D9).

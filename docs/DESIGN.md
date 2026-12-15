@@ -504,7 +504,7 @@ Each slice ends in something **runnable and tested**. "Own it" lists what you sh
 |-------|-------------|-----------|
 | 4.1 ✅ | `eval inject` + `eval score` + ablations | B5 table generated from JSON |
 | 4.2 ✅ | Benchmarks B1–B4 + Prometheus metrics (+ optional Grafana profile) | README tables rendered from `bench/results` |
-| 4.3 | README: architecture diagram, results, trade-offs, demo GIF; ADRs | a stranger can run the demo in 3 commands |
+| 4.3 ✅ | README: architecture diagram, results, trade-offs, demo GIF; ADRs | a stranger can run the demo in 3 commands |
 | 4.4 | *(optional, cut first)* `aisstream.py` live adapter → same `PositionReport` | live mode runs for 10 min with no errors |
 
 **Cut order if behind schedule:** 4.4 → Grafana → B2 → PostGIS variant in B3 → rendezvous port mask. **Never cut:** idempotency, the crash-recovery test, the evaluation (§8). Those are the differentiators.
