@@ -5,7 +5,13 @@ vessels **going dark**, **position spoofing / teleports**, and **ship-to-ship re
 reports measured precision, recall, throughput and crash-recovery behaviour (tables below,
 generated from `bench/results`).
 
-> **Status:** v1 complete (phases 0 to 4.3). The optional live adapter (slice 4.4) is not built.
+![Live map of Danish waters with vessel positions, dark-gap and rendezvous alerts, and the alert list](docs/images/live-map.png)
+
+_Replay of real AIS data from 10 December 2026. Orange marks a vessel going dark, cyan a rendezvous,
+magenta a position jump.
+The screenshot uses a plain Natural Earth coastline instead of the default basemap._
+
+> **Status:** v1 complete and tested on historical data. A live AIS feed is not built.
 > Design: [docs/DESIGN.md](docs/DESIGN.md). Decisions: [docs/adr/](docs/adr/README.md).
 
 ## Run the demo (3 commands)
@@ -21,6 +27,8 @@ docker compose run --rm ingestor        # replay the 5k-row fixture at 100x
 Replay a bigger file with `REPLAY_FILE=data/replay/x.csv REPLAY_SPEED=max docker compose run --rm ingestor`
 (see [Data](#data)). More trackers: `docker compose up -d --scale tracker=3`; shards move by lease.
 Start a demo from an empty database: the map clock follows the newest fix stored.
+The bundled fixture covers 20 minutes and five vessels, so it shows movement but raises no alerts.
+Replay a longer file to see them.
 
 ## Architecture
 
@@ -63,6 +71,8 @@ docker compose up -d --wait postgres redis
 uv run alembic upgrade head
 ```
 
+The project has 645 automated tests: 543 unit, 96 integration and 6 UI.
+
 Checks (the same commands CI runs):
 
 ```bash
@@ -72,6 +82,7 @@ uv run mypy
 uv run pytest                      # unit tests, no services needed
 uv run pytest tests/integration    # needs the compose services and migrations
 uv run darkwake eval readme --check
+(cd ui && npm ci && npm test)      # UI logic tests
 ```
 
 ## Data
@@ -210,5 +221,9 @@ _Kill = process kill (SIGKILL on Linux, TerminateProcess on Windows) of one of t
   data (targets sit at 200 to 400 m).
 - **Benchmark scope:** one laptop; B1 and B4 use the first 600k and 400k rows; B4 kills a process rather
   than running `docker kill`. See the notes under each table.
-- **Not built:** live `aisstream.io` adapter (4.4), `/stats`, vessel enrichment, horizontal scaling of the
+- **Not built:** live `aisstream.io` adapter, `/stats`, vessel enrichment, horizontal scaling of the
   rendezvous stage, basemap terms check (Carto dark, D9).
+
+## License
+
+[MIT](LICENSE). The AIS data is not covered by this license; see [docs/data.md](docs/data.md).
